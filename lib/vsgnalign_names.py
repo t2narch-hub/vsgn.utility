@@ -640,6 +640,9 @@ XAML = u"""
       <CheckBox x:Name="chk_autofit" Content="Auto-fit columns" Margin="14,0,6,0" IsChecked="True"
                 ToolTip="Size every column to its longest text after loading, and widen the window if needed"/>
       <Button x:Name="btn_fit" Content="Fit now"/>
+      <Button x:Name="btn_del_unused" Content="Delete unused templates..." Margin="14,3,3,3"
+              Foreground="#B3261E" Visibility="Collapsed"
+              ToolTip="Delete the view templates no view uses (checked rows only, or every unused row shown when none are checked)"/>
     </StackPanel>
 
     <DataGrid Grid.Row="2" x:Name="grid" AutoGenerateColumns="False" CanUserAddRows="False"
@@ -663,6 +666,9 @@ XAML = u"""
       <DataGrid.RowStyle>
         <Style TargetType="DataGridRow">
           <Style.Triggers>
+            <DataTrigger Binding="{Binding Used}" Value="True">
+              <Setter Property="Background" Value="#E6F4E8"/>
+            </DataTrigger>
             <Trigger Property="IsSelected" Value="True">
               <Setter Property="Background" Value="#DCEBFA"/>
             </Trigger>
@@ -778,7 +784,7 @@ class NameManager(forms.WPFWindow):
                          ("Current", String), ("New", String), ("CurNo", String), ("NewNo", String),
                          ("CurTpl", String), ("NewTpl", String), ("CurTplId", String),
                          ("NewTplId", String), ("VType", String), ("TplShow", String),
-                         ("DetailTip", String), ("DetailNum", Int32),
+                         ("DetailTip", String), ("DetailNum", Int32), ("Used", Boolean),
                          ("Status", String),
                          ("State", String), ("Scope", String), ("InSel", Boolean)):
             self.table.Columns.Add(col, clr.GetClrType(typ))
@@ -810,6 +816,7 @@ class NameManager(forms.WPFWindow):
         self.c("grid").CellEditEnding += self.on_cell_edit_ending
         self.table.ColumnChanged += self.on_tpl_changed
         self.c("btn_fit").Click += lambda s, e: self.autofit(force=True)
+        self.c("btn_del_unused").Click += self.on_delete_unused
         self.c("chk_autofit").Click += lambda s, e: self._save_ui() or self.autofit()
         self._restore_ui()
         self.Closed += self.on_closed
@@ -986,6 +993,7 @@ class NameManager(forms.WPFWindow):
             row["CurTpl"] = row["NewTpl"] = row["TplShow"] = tpl_txt
             row["DetailTip"] = r.get("tip") or r["detail"] or u""
             row["DetailNum"] = r.get("count") or 0
+            row["Used"] = kind == "templates" and (r.get("count") or 0) > 0
             row["CurTplId"] = row["NewTplId"] = str(r.get("tpl_id", -1))
             row["VType"] = r.get("vtype") or u""
             row["Status"] = u""
@@ -1005,6 +1013,8 @@ class NameManager(forms.WPFWindow):
         self._show_sheet_columns(kind == "sheets")
         # "Used by" sorts by the number of views, not alphabetically
         self.c("col_detail").SortMemberPath = "DetailNum" if kind == "templates" else "Detail"
+        self.c("btn_del_unused").Visibility = (Visibility.Visible if kind == "templates"
+                                               else Visibility.Collapsed)
         if kind != "sheets":
             has_detail = any(r["detail"] for r in rows)
             self.c("col_detail").Visibility = Visibility.Visible if has_detail else Visibility.Collapsed
@@ -1338,6 +1348,50 @@ class NameManager(forms.WPFWindow):
         def job(uiapp):
             self.say(open_or_select(uiapp.ActiveUIDocument, kind, eid))
         self.post(job, u"Opening...")
+
+    def on_delete_unused(self, sender, e):
+        if self.kind() != "templates":
+            return
+        rows = [r for r in self.target_rows() if r["Used"] != True]   # noqa: E712
+        if not rows:
+            self.say(u"No unused template among the rows shown / checked.")
+            return
+        names = sorted((r["Current"] for r in rows), key=lambda n: n.lower())
+        listing = u"\n".join(names[:25]) + (u"\n... and {} more".format(len(names) - 25)
+                                             if len(names) > 25 else u"")
+        if not forms.alert(u"Delete {} unused view template(s)?\n\n{}\n\n"
+                           u"One Ctrl+Z in Revit brings them back.".format(len(rows), listing),
+                           yes=True, no=True, title=TITLE):
+            return
+        ids = [int(r["Id"]) for r in rows]
+
+        def job(uiapp):
+            doc = uiapp.ActiveUIDocument.Document
+            done, failed = 0, []
+            t = Transaction(doc, u"Vsgn-Utility - Delete unused view templates")
+            t.Start()
+            try:
+                for i in ids:
+                    try:
+                        e = doc.GetElement(_eid(i))
+                        if e is None:
+                            continue
+                        name = e.Name
+                        doc.Delete(e.Id)
+                        done += 1
+                    except Exception as ex:
+                        failed.append(u"{}: {}".format(i, ex))
+                t.Commit()
+            except Exception:
+                if t.HasStarted() and not t.HasEnded():
+                    t.RollBack()
+                raise
+            self.load(uiapp)
+            if failed:
+                forms.alert(u"Some templates could not be deleted:\n\n" + u"\n".join(failed[:15]),
+                            title=TITLE)
+            self.say(u"Deleted {} unused view template(s).".format(done))
+        self.post(job, u"Deleting...")
 
     def on_tpl_changed(self, sender, e):
         if not self._busy and e.Column.ColumnName == "NewTplId":
