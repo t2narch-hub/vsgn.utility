@@ -29,7 +29,7 @@ except Exception:
 
 from Autodesk.Revit.DB import (
     FilteredElementCollector, View, ViewSheet, ViewType, ViewSchedule, Family,
-    Element, ElementType, BuiltInParameter, Transaction, TransactionGroup, ElementId,
+    Element, ElementType, BuiltInParameter, Transaction, TransactionGroup, ElementId, Viewport,
 )
 from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent
 
@@ -39,7 +39,8 @@ from System import String, Boolean, Action
 from System.Windows import Visibility, FlowDirection, SystemParameters
 from System.Windows.Media import FormattedText, Typeface, Brushes
 from System.Globalization import CultureInfo
-from System.Windows.Controls import DataGridCell, DataGridCellInfo, DataGridEditingUnit, DataGridLength
+from System.Windows.Controls import (DataGridCell, DataGridCellInfo, DataGridEditingUnit,
+                                     DataGridLength, DataGridLengthUnitType)
 from System.Windows.Media import VisualTreeHelper
 from System.Windows.Threading import DispatcherPriority
 from System.Data import DataTable
@@ -179,6 +180,15 @@ def collect(doc, kind, field):
     rows = []
     if kind in ("views", "templates"):
         want_tpl = kind == "templates"
+        on_sheet = {}
+        if not want_tpl:
+            try:
+                for vp in FilteredElementCollector(doc).OfClass(Viewport):
+                    sh = doc.GetElement(vp.SheetId)
+                    if sh is not None:
+                        on_sheet[_id_int(vp.ViewId)] = u"{} - {}".format(sh.SheetNumber, sh.Name)
+            except Exception:
+                pass
         for v in FilteredElementCollector(doc).OfClass(View):
             if isinstance(v, ViewSheet) or bool(v.IsTemplate) != want_tpl or not _is_listed_view(v):
                 continue
@@ -189,7 +199,8 @@ def collect(doc, kind, field):
                     continue
                 detail, scope = v.Name, None
             else:
-                current, detail = v.Name, u""
+                current = v.Name
+                detail = u"" if want_tpl else on_sheet.get(_id_int(v.Id), u"Not on sheet")
                 scope = ("tpl" if want_tpl else "view", vt)
             tpl_id, tpl_name = -1, u""
             if not want_tpl:
@@ -851,7 +862,16 @@ class NameManager(forms.WPFWindow):
             width = min(max(widest + 16, 50), 520)
             if field in ("New", "NewNo"):
                 width += 12                            # room to keep typing
-            col.Width = DataGridLength(width)
+            if col_name == "col_check":
+                # longest status text it can show, then let it fill the rest
+                longest = max(self._text_width(t, typeface, size) for t in (
+                    u"Rename + template", u"Number + name", u"Leading/trailing space",
+                    u"Number already used"))
+                width = max(width, longest + 20)
+                col.MinWidth = width
+                col.Width = DataGridLength(1, DataGridLengthUnitType.Star)
+            else:
+                col.Width = DataGridLength(width)
             total += width
         # widen the window when the columns do not fit, within the screen
         need = total + 60                              # scrollbar + borders + margins
@@ -944,11 +964,14 @@ class NameManager(forms.WPFWindow):
         self._busy = False
         self.validate()
 
-        detail_headers = {"title": u"View name", "sheet_number": u"Sheet name",
+        detail_headers = {"title": u"View name", "view_name": u"On sheet", "sheet_number": u"Sheet name",
                           "sheet_name": u"Sheet number", "families": u"Types",
                           "types": u"Family"}
         self.c("col_detail").Header = detail_headers.get(field, detail_headers.get(kind, u"Detail"))
         self._show_sheet_columns(kind == "sheets")
+        if kind != "sheets":
+            has_detail = any(r["detail"] for r in rows)
+            self.c("col_detail").Visibility = Visibility.Visible if has_detail else Visibility.Collapsed
         show_tpl = kind == "views"
         self.c("col_tpl").Visibility = Visibility.Visible if show_tpl else Visibility.Collapsed
         self.c("col_newtpl").Visibility = Visibility.Visible if show_tpl else Visibility.Collapsed

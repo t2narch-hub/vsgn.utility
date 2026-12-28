@@ -8,7 +8,7 @@ pyrevit extend ui VsgnUtility https://github.com/t2narch-hub/vsgn.utility.git
 ```
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.140
+**Version:** 1.141
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -84,6 +84,7 @@ pyrevit extensions delete VsgnUtility
 
 ## Changelog
 
+* **1.141** – Name Manager: Views show the sheet each view is placed on (On sheet column); the Detail column hides when it has nothing to show; the Check column is never cut and fills the spare width.
 * **1.140** – Name Manager (Views): View template and New template columns; double-click New template for a searchable list of the templates that fit the view type (<None> removes it); checked rows of the same type get it together; applied with the renames as one undo.
 * **1.139** – Link Visibility removed (the Revit API cannot set categories inside a link's Custom display settings, so it could not keep the host view unchanged).
 * **1.138** – New **Link Visibility** (View panel): hide categories such as Matchline / Property Lines / Site in every Revit link of the active view in one go (links set to By Host View, categories hidden in the view).
