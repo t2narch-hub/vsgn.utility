@@ -8,7 +8,7 @@ pyrevit extend ui VsgnUtility https://github.com/t2narch-hub/vsgn.utility.git
 ```
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.136
+**Version:** 1.137
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -84,6 +84,7 @@ pyrevit extensions delete VsgnUtility
 
 ## Changelog
 
+* **1.137** – Name Manager: Auto-fit columns (on by default) sizes every column to its longest text after each load and widens the window when needed; Fit now button; window size remembered between sessions.
 * **1.136** – Name Manager: a row turns yellow as soon as you type in it, and green once Apply has written it to the model; selected rows keep their colour.
 * **1.135** – Name Manager: Sheets show Current/New number next to Current/New name, both changed in one Apply (number swaps supported); the Field box picks which one the rules work on; double-click an editable cell to type right away.
 * **1.134** – Name Manager: fixed "ProgressBar is not callable" when opening the window.

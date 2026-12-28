@@ -36,12 +36,21 @@ from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent
 from pyrevit import HOST_APP, revit, forms, script
 
 from System import String, Boolean, Action
-from System.Windows import Visibility
-from System.Windows.Controls import DataGridCell, DataGridCellInfo, DataGridEditingUnit
+from System.Windows import Visibility, FlowDirection, SystemParameters
+from System.Windows.Media import FormattedText, Typeface, Brushes
+from System.Globalization import CultureInfo
+from System.Windows.Controls import DataGridCell, DataGridCellInfo, DataGridEditingUnit, DataGridLength
 from System.Windows.Media import VisualTreeHelper
 from System.Windows.Threading import DispatcherPriority
 from System.Data import DataTable
 from System.Collections.Generic import List
+
+import System
+
+try:
+    unicode
+except NameError:            # CPython engine
+    unicode = str
 
 __author__ = "Tu Thanh Nhan"
 
@@ -545,6 +554,9 @@ XAML = u"""
       <CheckBox x:Name="chk_changed" Content="Only rows that will change"/>
       <Button x:Name="btn_check_all" Content="Check all"/>
       <Button x:Name="btn_check_none" Content="Uncheck all"/>
+      <CheckBox x:Name="chk_autofit" Content="Auto-fit columns" Margin="14,0,6,0" IsChecked="True"
+                ToolTip="Size every column to its longest text after loading, and widen the window if needed"/>
+      <Button x:Name="btn_fit" Content="Fit now"/>
     </StackPanel>
 
     <DataGrid Grid.Row="2" x:Name="grid" AutoGenerateColumns="False" CanUserAddRows="False"
@@ -592,13 +604,13 @@ XAML = u"""
             </DataTemplate>
           </DataGridTemplateColumn.CellTemplate>
         </DataGridTemplateColumn>
-        <DataGridTextColumn Header="Group" Width="130" IsReadOnly="True" Binding="{Binding Group}"/>
+        <DataGridTextColumn x:Name="col_group" Header="Group" Width="130" IsReadOnly="True" Binding="{Binding Group}"/>
         <DataGridTextColumn x:Name="col_detail" Header="Detail" Width="150" IsReadOnly="True" Binding="{Binding Detail}"/>
         <DataGridTextColumn x:Name="col_curno" Header="Current number" Width="110" IsReadOnly="True" Binding="{Binding CurNo}" Visibility="Collapsed"/>
         <DataGridTextColumn x:Name="col_newno" Header="New number" Width="120" Binding="{Binding NewNo, UpdateSourceTrigger=PropertyChanged}" Visibility="Collapsed"/>
-        <DataGridTextColumn Header="Current name" Width="*" IsReadOnly="True" Binding="{Binding Current}"/>
+        <DataGridTextColumn x:Name="col_cur" Header="Current name" Width="*" IsReadOnly="True" Binding="{Binding Current}"/>
         <DataGridTextColumn x:Name="col_new" Header="New name (double-click to type)" Width="*" Binding="{Binding New, UpdateSourceTrigger=PropertyChanged}"/>
-        <DataGridTextColumn Header="Check" Width="150" IsReadOnly="True" Binding="{Binding Status}"/>
+        <DataGridTextColumn x:Name="col_check" Header="Check" Width="150" IsReadOnly="True" Binding="{Binding Status}"/>
       </DataGrid.Columns>
     </DataGrid>
 
@@ -701,6 +713,9 @@ class NameManager(forms.WPFWindow):
         self.c("btn_apply").Click += self.on_apply
         self.c("grid").PreviewMouseDoubleClick += self.on_double_click
         self.c("grid").CellEditEnding += self.on_cell_edit_ending
+        self.c("btn_fit").Click += lambda s, e: self.autofit(force=True)
+        self.c("chk_autofit").Click += lambda s, e: self._save_ui() or self.autofit()
+        self._restore_ui()
         self.Closed += self.on_closed
 
         self.load(uiapp)   # constructed inside the command -> valid API context
@@ -738,6 +753,82 @@ class NameManager(forms.WPFWindow):
         self.say(message)
         self.handler.jobs.append(job)
         self.event.Raise()
+
+    # ---------------------------------------------------------------- column fit
+    _FIT = (("col_group", "Group"), ("col_detail", "Detail"), ("col_curno", "CurNo"),
+            ("col_newno", "NewNo"), ("col_cur", "Current"), ("col_new", "New"),
+            ("col_check", "Status"))
+
+    def _text_width(self, text, typeface, size):
+        try:
+            ft = FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                               typeface, size, Brushes.Black)
+            return ft.WidthIncludingTrailingWhitespace
+        except Exception:
+            return len(text) * size * 0.62
+
+    def autofit(self, force=False):
+        """Size each visible column to its longest text (all rows, not only
+        the rows on screen), then widen the window if the columns need it."""
+        if not force and not self.c("chk_autofit").IsChecked:
+            return
+        grid = self.c("grid")
+        typeface = Typeface(grid.FontFamily, grid.FontStyle, grid.FontWeight, grid.FontStretch)
+        size = grid.FontSize
+        rows = list(self.table.Rows)
+        total = 30.0                                  # checkbox column
+        for col_name, field in self._FIT:
+            col = self.c(col_name)
+            if col.Visibility != Visibility.Visible:
+                continue
+            widest = self._text_width(unicode(col.Header), typeface, size) + 18   # header + sort arrow
+            seen = set()
+            for r in rows:
+                v = r[field]
+                if v is None or v is System.DBNull.Value:
+                    continue
+                v = unicode(v)
+                if v in seen:
+                    continue
+                seen.add(v)
+                w = self._text_width(v, typeface, size)
+                if w > widest:
+                    widest = w
+            width = min(max(widest + 16, 50), 520)
+            if field in ("New", "NewNo"):
+                width += 12                            # room to keep typing
+            col.Width = DataGridLength(width)
+            total += width
+        # widen the window when the columns do not fit, within the screen
+        need = total + 60                              # scrollbar + borders + margins
+        current = self.ActualWidth if self.ActualWidth > 0 else self.Width
+        if need > current:
+            area = SystemParameters.WorkArea
+            new_w = min(need, area.Width)
+            if self.Left + new_w > area.Right:
+                self.Left = max(area.Left, area.Right - new_w)
+            self.Width = new_w
+
+    def _restore_ui(self):
+        try:
+            w = float(self.cfg.get_option("names_win_w", 0) or 0)
+            h = float(self.cfg.get_option("names_win_h", 0) or 0)
+            if w >= self.MinWidth and h >= self.MinHeight:
+                area = SystemParameters.WorkArea
+                self.Width, self.Height = min(w, area.Width), min(h, area.Height)
+            fit = self.cfg.get_option("names_autofit", True)
+            self.c("chk_autofit").IsChecked = fit not in (False, "False", "false", 0, "0")
+        except Exception:
+            pass
+
+    def _save_ui(self):
+        try:
+            self.cfg.names_win_w = int(self.ActualWidth)
+            self.cfg.names_win_h = int(self.ActualHeight)
+            self.cfg.names_autofit = bool(self.c("chk_autofit").IsChecked)
+            script.save_config()
+        except Exception:
+            pass
 
     def _show_sheet_columns(self, on):
         vis, hid = Visibility.Visible, Visibility.Collapsed
@@ -813,6 +904,7 @@ class NameManager(forms.WPFWindow):
         self._busy = False
         self.apply_filter()
         self.progress(0, 0)
+        self.autofit()
         self.say(u"{} {} loaded.".format(len(rows), KINDS[self.c('cb_kind').SelectedIndex][1].lower()))
 
     # ---------------------------------------------------------------- filter
@@ -1089,6 +1181,7 @@ class NameManager(forms.WPFWindow):
 
     def on_closed(self, sender, e):
         global _WINDOW
+        self._save_ui()
         _WINDOW = None
 
 
