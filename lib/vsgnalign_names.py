@@ -36,6 +36,9 @@ from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent
 from pyrevit import HOST_APP, revit, forms, script
 
 from System import String, Boolean, Action
+from System.Windows import Visibility
+from System.Windows.Controls import DataGridCell, DataGridCellInfo
+from System.Windows.Media import VisualTreeHelper
 from System.Windows.Threading import DispatcherPriority
 from System.Data import DataTable
 from System.Collections.Generic import List
@@ -53,7 +56,9 @@ BAD_CHARS = u"\\:{}[]|;<>?`~"
 KINDS = [
     ("views", u"Views", [("view_name", u"View Name"), ("title", u"Title on Sheet")]),
     ("templates", u"View Templates", [("tpl_name", u"Name")]),
-    ("sheets", u"Sheets", [("sheet_number", u"Sheet Number"), ("sheet_name", u"Sheet Name")]),
+    # Sheets show number and name side by side; the field only says which one
+    # the rules (Find / Replace / Prefix ...) work on.
+    ("sheets", u"Sheets", [("sheet_name", u"Rules: Sheet Name"), ("sheet_number", u"Rules: Sheet Number")]),
     ("families", u"Families", [("family_name", u"Family Name")]),
     ("types", u"Types", [("type_name", u"Type Name")]),
 ]
@@ -180,13 +185,11 @@ def collect(doc, kind, field):
                              current=current, scope=scope))
     elif kind == "sheets":
         for s in FilteredElementCollector(doc).OfClass(ViewSheet):
-            if field == "sheet_number":
-                current, detail, scope = s.SheetNumber, s.Name, ("sheetno",)
-            else:
-                current, detail, scope = s.Name, s.SheetNumber, None
             group = u"Placeholder" if getattr(s, "IsPlaceholder", False) else u"Sheet"
-            rows.append(dict(id=_id_int(s.Id), group=group, detail=detail,
-                             current=current, scope=scope))
+            name = _param_text(s, BuiltInParameter.SHEET_NAME)
+            rows.append(dict(id=_id_int(s.Id), group=group, detail=u"",
+                             current=name if name is not None else s.Name,
+                             number=s.SheetNumber, scope=("sheetno",)))
     elif kind == "families":
         for f in FilteredElementCollector(doc).OfClass(Family):
             name = f.Name
@@ -333,6 +336,61 @@ def apply_renames(doc, kind, field, changes, progress=None):
             t.RollBack()
         raise
     return done, failures
+
+
+def apply_sheet_renames(doc, changes, progress=None):
+    """changes: list of (id, old_no, new_no, old_name, new_name). Numbers and
+    names change in one transaction; numbers go through temporary values first
+    so two sheets can swap numbers. Returns (done, failures)."""
+    failures, ok = [], set()
+    renum = [c for c in changes if c[1] != c[2]]
+    rename = [c for c in changes if c[3] != c[4]]
+    steps = max(2 * len(renum) + len(rename), 1)
+    step = [0]
+
+    def tick():
+        step[0] += 1
+        if progress is not None and step[0] % 25 == 0:
+            progress(step[0], steps)
+
+    t = Transaction(doc, u"Vsgn-Utility - Rename Sheets")
+    t.Start()
+    try:
+        staged = []
+        for i, (eid, old_no, new_no, _, _) in enumerate(renum):
+            tick()
+            if len(renum) == 1:
+                staged.append((eid, old_no, new_no))
+                continue
+            try:
+                write_name(doc, "sheets", "sheet_number", eid, u"{}_vsgntmp{}".format(old_no, i))
+                staged.append((eid, old_no, new_no))
+            except Exception as ex:
+                failures.append((old_no, new_no, ex))
+        for eid, old_no, new_no in staged:
+            tick()
+            try:
+                write_name(doc, "sheets", "sheet_number", eid, new_no)
+                ok.add(eid)
+            except Exception as ex:
+                failures.append((old_no, new_no, ex))
+                try:
+                    write_name(doc, "sheets", "sheet_number", eid, old_no)
+                except Exception:
+                    pass
+        for eid, _, _, old_name, new_name in rename:
+            tick()
+            try:
+                write_name(doc, "sheets", "sheet_name", eid, new_name)
+                ok.add(eid)
+            except Exception as ex:
+                failures.append((old_name, new_name, ex))
+        t.Commit()
+    except Exception:
+        if t.HasStarted() and not t.HasEnded():
+            t.RollBack()
+        raise
+    return len(ok), failures
 
 
 def open_or_select(uidoc, kind, eid):
@@ -516,8 +574,10 @@ XAML = u"""
         </DataGridTemplateColumn>
         <DataGridTextColumn Header="Group" Width="130" IsReadOnly="True" Binding="{Binding Group}"/>
         <DataGridTextColumn x:Name="col_detail" Header="Detail" Width="150" IsReadOnly="True" Binding="{Binding Detail}"/>
+        <DataGridTextColumn x:Name="col_curno" Header="Current number" Width="110" IsReadOnly="True" Binding="{Binding CurNo}" Visibility="Collapsed"/>
+        <DataGridTextColumn x:Name="col_newno" Header="New number" Width="120" Binding="{Binding NewNo, UpdateSourceTrigger=LostFocus}" Visibility="Collapsed"/>
         <DataGridTextColumn Header="Current name" Width="*" IsReadOnly="True" Binding="{Binding Current}"/>
-        <DataGridTextColumn Header="New name (double-click to type)" Width="*" Binding="{Binding New, UpdateSourceTrigger=LostFocus}"/>
+        <DataGridTextColumn x:Name="col_new" Header="New name (double-click to type)" Width="*" Binding="{Binding New, UpdateSourceTrigger=LostFocus}"/>
         <DataGridTextColumn Header="Check" Width="150" IsReadOnly="True" Binding="{Binding Status}"/>
       </DataGrid.Columns>
     </DataGrid>
@@ -590,7 +650,8 @@ class NameManager(forms.WPFWindow):
 
         self.table = DataTable("names")
         for col, typ in (("Sel", Boolean), ("Id", String), ("Group", String), ("Detail", String),
-                         ("Current", String), ("New", String), ("Status", String),
+                         ("Current", String), ("New", String), ("CurNo", String), ("NewNo", String),
+                         ("Status", String),
                          ("State", String), ("Scope", String), ("InSel", Boolean)):
             self.table.Columns.Add(col, clr.GetClrType(typ))
         self.table.ColumnChanged += self.on_column_changed
@@ -617,7 +678,7 @@ class NameManager(forms.WPFWindow):
         self.c("btn_preview").Click += self.on_preview
         self.c("btn_reset").Click += self.on_reset
         self.c("btn_apply").Click += self.on_apply
-        self.c("grid").MouseDoubleClick += self.on_double_click
+        self.c("grid").PreviewMouseDoubleClick += self.on_double_click
         self.Closed += self.on_closed
 
         self.load(uiapp)   # constructed inside the command -> valid API context
@@ -656,6 +717,12 @@ class NameManager(forms.WPFWindow):
         self.handler.jobs.append(job)
         self.event.Raise()
 
+    def _show_sheet_columns(self, on):
+        vis, hid = Visibility.Visible, Visibility.Collapsed
+        self.c("col_curno").Visibility = vis if on else hid
+        self.c("col_newno").Visibility = vis if on else hid
+        self.c("col_detail").Visibility = hid if on else vis
+
     def _fill_fields(self):
         self._busy = True
         cb = self.c("cb_field")
@@ -677,7 +744,10 @@ class NameManager(forms.WPFWindow):
         self.progress(-1, 1)
         rows = collect(self.doc, kind, field)
         sel = selected_ids(uidoc, kind) if self.c("chk_selected").IsChecked else set()
-        rows.sort(key=lambda r: (r["group"].lower(), r["current"].lower()))
+        if kind == "sheets":
+            rows.sort(key=lambda r: (r["group"].lower(), (r.get("number") or u"").lower()))
+        else:
+            rows.sort(key=lambda r: (r["group"].lower(), r["current"].lower()))
 
         self._busy = True
         self.table.BeginLoadData()
@@ -692,6 +762,8 @@ class NameManager(forms.WPFWindow):
             row["Detail"] = r["detail"]
             row["Current"] = r["current"]
             row["New"] = r["current"]
+            row["CurNo"] = r.get("number") or u""
+            row["NewNo"] = r.get("number") or u""
             row["Status"] = u""
             row["State"] = u""
             row["Scope"] = scope
@@ -704,6 +776,7 @@ class NameManager(forms.WPFWindow):
                           "sheet_name": u"Sheet number", "families": u"Types",
                           "types": u"Family"}
         self.c("col_detail").Header = detail_headers.get(field, detail_headers.get(kind, u"Detail"))
+        self._show_sheet_columns(kind == "sheets")
 
         groups = sorted(set(r["group"] for r in rows), key=lambda g: g.lower())
         keep = self.c("cb_group").SelectedItem
@@ -728,7 +801,8 @@ class NameManager(forms.WPFWindow):
         text = (self.c("tb_search").Text or u"").strip()
         if text:
             pat = _like(text)
-            parts.append(u"(Current LIKE '%{0}%' OR New LIKE '%{0}%' OR Detail LIKE '%{0}%')".format(pat))
+            parts.append(u"(Current LIKE '%{0}%' OR New LIKE '%{0}%' OR Detail LIKE '%{0}%'"
+                         u" OR CurNo LIKE '%{0}%' OR NewNo LIKE '%{0}%')".format(pat))
         if self.c("chk_changed").IsChecked:
             parts.append(u"State <> ''")
         if self.c("chk_selected").IsChecked:
@@ -754,27 +828,49 @@ class NameManager(forms.WPFWindow):
     def validate(self):
         """Mark every row: unchanged / will change / error (empty, bad characters,
         or a name that would be used twice in the same naming scope)."""
+        sheets = self.kind() == "sheets"
+        unique_col = "NewNo" if sheets else "New"
+
+        def problem(new, what):
+            stripped = new.strip()
+            bad = bad_chars(new)
+            if not stripped:
+                return u"Empty " + what
+            if bad:
+                return u"Not allowed: " + bad
+            if stripped != new:
+                return u"Leading/trailing space"
+            return None
+
         self._busy = True
         try:
             finals = {}
             for r in self.table.Rows:
                 scope = r["Scope"]
                 if scope:
-                    key = (scope, r["New"])
+                    key = (scope, r[unique_col])
                     finals[key] = finals.get(key, 0) + 1
             for r in self.table.Rows:
                 new, cur = r["New"] or u"", r["Current"]
                 state, status = u"", u""
-                if new != cur:
+                if sheets:
+                    new_no, cur_no = r["NewNo"] or u"", r["CurNo"]
+                    no_ch, name_ch = new_no != cur_no, new != cur
+                    if no_ch or name_ch:
+                        state = u"change"
+                        status = (u"Number + name" if no_ch and name_ch
+                                  else u"New number" if no_ch else u"New name")
+                        err = (problem(new_no, u"number") if no_ch else None) or \
+                              (problem(new, u"name") if name_ch else None)
+                        if err:
+                            state, status = u"error", err
+                        elif no_ch and finals.get((r["Scope"], new_no), 0) > 1:
+                            state, status = u"error", u"Number already used"
+                elif new != cur:
                     state, status = u"change", u"Will rename"
-                    stripped = new.strip()
-                    bad = bad_chars(new)
-                    if not stripped:
-                        state, status = u"error", u"Empty name"
-                    elif bad:
-                        state, status = u"error", u"Not allowed: " + bad
-                    elif stripped != new:
-                        state, status = u"error", u"Leading/trailing space"
+                    err = problem(new, u"name")
+                    if err:
+                        state, status = u"error", err
                     elif r["Scope"] and finals.get((r["Scope"], new), 0) > 1:
                         state, status = u"error", u"Name already used"
                 if r["State"] != state:
@@ -796,7 +892,7 @@ class NameManager(forms.WPFWindow):
 
     # ---------------------------------------------------------------- events
     def on_column_changed(self, sender, e):
-        if self._busy or e.Column.ColumnName != "New":
+        if self._busy or e.Column.ColumnName not in ("New", "NewNo"):
             return
         self.validate()
 
@@ -816,6 +912,10 @@ class NameManager(forms.WPFWindow):
 
     def on_field_changed(self, sender, e):
         if self._busy:
+            return
+        if self.kind() == "sheets":
+            self.say(u"Rules now work on the sheet {}.".format(
+                u"number" if self.field() == "sheet_number" else u"name"))
             return
         self.post(self.load, u"Loading...")
 
@@ -846,10 +946,13 @@ class NameManager(forms.WPFWindow):
         try:
             for r in self.table.Rows:
                 r["New"] = r["Current"]
+                r["NewNo"] = r["CurNo"]
+            on_no = self.kind() == "sheets" and self.field() == "sheet_number"
+            src, dst = ("CurNo", "NewNo") if on_no else ("Current", "New")
             rows = self.target_rows()
             total = len(rows)
             for i, r in enumerate(rows):
-                r["New"] = apply_rules(r["Current"] or u"", find, repl, match_case, prefix, suffix, case)
+                r[dst] = apply_rules(r[src] or u"", find, repl, match_case, prefix, suffix, case)
                 if i % 200 == 0:
                     self.progress(i, total)
         finally:
@@ -867,6 +970,7 @@ class NameManager(forms.WPFWindow):
         try:
             for r in self.table.Rows:
                 r["New"] = r["Current"]
+                r["NewNo"] = r["CurNo"]
         finally:
             self._busy = False
         self.validate()
@@ -877,8 +981,13 @@ class NameManager(forms.WPFWindow):
             self.c("grid").CommitEdit()
         except Exception:
             pass
-        changes = [(int(r["Id"]), r["Current"], r["New"]) for r in self.table.Rows
-                   if r["State"] == u"change"]
+        kind, field = self.kind(), self.field()
+        if kind == "sheets":
+            changes = [(int(r["Id"]), r["CurNo"], r["NewNo"], r["Current"], r["New"])
+                       for r in self.table.Rows if r["State"] == u"change"]
+        else:
+            changes = [(int(r["Id"]), r["Current"], r["New"]) for r in self.table.Rows
+                       if r["State"] == u"change"]
         n_err = sum(1 for r in self.table.Rows if r["State"] == u"error")
         if not changes:
             self.say(u"Nothing to rename." + (u" Fix the rows marked in red first." if n_err else u""))
@@ -889,12 +998,13 @@ class NameManager(forms.WPFWindow):
         msg += u"\nOne Ctrl+Z in Revit undoes the whole rename."
         if not forms.alert(msg, yes=True, no=True, title=TITLE):
             return
-        kind, field = self.kind(), self.field()
-
         def job(uiapp):
             self.progress(0, len(changes))
-            done, failures = apply_renames(uiapp.ActiveUIDocument.Document, kind, field, changes,
-                                           progress=self.progress)
+            doc = uiapp.ActiveUIDocument.Document
+            if kind == "sheets":
+                done, failures = apply_sheet_renames(doc, changes, progress=self.progress)
+            else:
+                done, failures = apply_renames(doc, kind, field, changes, progress=self.progress)
             self.load(uiapp)
             text = u"Renamed {} item(s).".format(done)
             if failures:
@@ -906,16 +1016,31 @@ class NameManager(forms.WPFWindow):
         self.post(job, u"Renaming...")
 
     def on_double_click(self, sender, e):
-        item = self.c("grid").CurrentItem
-        if item is None:
+        """Double-click on an editable cell starts typing in it right away;
+        on any other cell it opens the view / sheet or selects the family."""
+        grid = self.c("grid")
+        cell, node = None, e.OriginalSource
+        while node is not None and not isinstance(node, DataGridCell):
+            try:
+                node = VisualTreeHelper.GetParent(node)
+            except Exception:
+                node = None
+        cell = node
+        if cell is None:
             return
+        if not cell.Column.IsReadOnly:
+            if not cell.IsEditing:
+                grid.SelectedItem = cell.DataContext
+                grid.CurrentCell = DataGridCellInfo(cell.DataContext, cell.Column)
+                grid.BeginEdit()
+                e.Handled = True
+            return
+        item = cell.DataContext
         try:
-            col = self.c("grid").CurrentColumn
-            if col is not None and not col.IsReadOnly:
-                return        # double-click on the New cell = edit it
+            row = item.Row
         except Exception:
-            pass
-        kind, eid = self.kind(), int(item.Row["Id"])
+            return
+        kind, eid = self.kind(), int(row["Id"])
 
         def job(uiapp):
             self.say(open_or_select(uiapp.ActiveUIDocument, kind, eid))
