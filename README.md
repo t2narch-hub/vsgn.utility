@@ -8,7 +8,7 @@ pyrevit extend ui VsgnUtility https://github.com/t2narch-hub/vsgn.utility.git
 ```
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.133
+**Version:** 1.134
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -84,6 +84,7 @@ pyrevit extensions delete VsgnUtility
 
 ## Changelog
 
+* **1.134** – Name Manager: fixed "ProgressBar is not callable" when opening the window.
 * **1.133** – Name Manager: header controls aligned; Preview rules always starts from the current names (earlier rules are dropped); Reset also clears the rule boxes; progress bar next to Preview / Reset.
 * **1.132** – New **Name Manager** (panel Manage): review and batch-rename Views (View Name, Title on Sheet), View Templates, Sheets (Sheet Number, Sheet Name), Families and Types with Find & Replace, Prefix/Suffix, letter case or direct typing; invalid characters and duplicate names are flagged before applying; one transaction, one Ctrl+Z.
 * **1.131** – Untangle Vertical (+ Left / Right): keeps the order you gave the texts unless another order has fewer crossings; leader elbows (text notes, spot shoulders) on each side are put on one vertical line so stacked leaders run parallel instead of crossing.

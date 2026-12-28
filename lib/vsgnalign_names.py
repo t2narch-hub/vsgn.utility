@@ -553,7 +553,7 @@ XAML = u"""
       </Grid.ColumnDefinitions>
       <Button Grid.Column="0" x:Name="btn_preview" Content="Preview rules"/>
       <Button Grid.Column="1" x:Name="btn_reset" Content="Reset"/>
-      <ProgressBar Grid.Column="2" x:Name="progress" Width="180" Height="14" Margin="10,0"
+      <ProgressBar Grid.Column="2" x:Name="pbar" Width="180" Height="14" Margin="10,0"
                    VerticalAlignment="Center" Minimum="0" Maximum="100" Value="0"/>
       <TextBlock Grid.Column="3" x:Name="status" Margin="6,0" TextWrapping="Wrap" Foreground="#555555"/>
       <Button Grid.Column="4" x:Name="btn_apply" Content="Apply to model" FontWeight="Bold" Padding="16,6"/>
@@ -638,7 +638,7 @@ class NameManager(forms.WPFWindow):
 
     def progress(self, done, total):
         """Move the progress bar and let WPF repaint (work runs on Revit's UI thread)."""
-        bar = self.c("progress")
+        bar = self.c("pbar")
         if total <= 0:
             bar.IsIndeterminate, bar.Value = False, 0
         elif done < 0:
