@@ -2,3 +2,4 @@ title: View
 layout:
   - VsgnViewTools
   - VsgnSBManager
+  - VsgnLinkVisibility

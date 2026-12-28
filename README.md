@@ -8,7 +8,7 @@ pyrevit extend ui VsgnUtility https://github.com/t2narch-hub/vsgn.utility.git
 ```
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.137
+**Version:** 1.138
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -45,6 +45,7 @@ spot elevations and viewports in Revit.
 | View | SB Manager | Save the active section box as a 3D view in a zone (Project Browser: folder > "3D view draft" > zone); apply / open / update / rename / delete saved boxes. Modeless window with thumbnails |
 | Manage | Name Manager | Review and batch-rename Views (View Name, Title on Sheet), View Templates, Sheets (Sheet Number, Sheet Name), Families and Types. Find & Replace, Prefix/Suffix, letter case or typing in the grid; empty names, refused characters and duplicates flagged before applying; one transaction. Double-click opens a view/sheet or selects placed elements. Modeless window |
 | View | Quick Arrange | Select view(s) on a sheet: grids / levels switch to 2D and their ends are set a given distance (mm on paper) outside the crop region |
+| View | Link Visibility | Hide categories (Matchline, Property Lines, Site...) in all Revit links of the active view at once: checked links go to By Host View and the ticked categories are hidden in the view (host elements of those categories too). Works on the view template when the view has one that controls V/G. One Ctrl+Z undoes it. Revit 2024.2+ for the link part |
 
 | Panel | Command | Description |
 |---|---|---|
@@ -84,6 +85,7 @@ pyrevit extensions delete VsgnUtility
 
 ## Changelog
 
+* **1.138** – New **Link Visibility** (View panel): hide categories such as Matchline / Property Lines / Site in every Revit link of the active view in one go (links set to By Host View, categories hidden in the view).
 * **1.137** – Name Manager: Auto-fit columns (on by default) sizes every column to its longest text after each load and widens the window when needed; Fit now button; window size remembered between sessions.
 * **1.136** – Name Manager: a row turns yellow as soon as you type in it, and green once Apply has written it to the model; selected rows keep their colour.
 * **1.135** – Name Manager: Sheets show Current/New number next to Current/New name, both changed in one Apply (number swaps supported); the Field box picks which one the rules work on; double-click an editable cell to type right away.
