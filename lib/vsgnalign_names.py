@@ -186,13 +186,15 @@ def collect(doc, kind, field):
                 for vp in FilteredElementCollector(doc).OfClass(Viewport):
                     sh = doc.GetElement(vp.SheetId)
                     if sh is not None:
-                        on_sheet[_id_int(vp.ViewId)] = u"{} - {}".format(sh.SheetNumber, sh.Name)
+                        on_sheet[_id_int(vp.ViewId)] = (sh.SheetNumber,
+                                                        u"{} - {}".format(sh.SheetNumber, sh.Name))
             except Exception:
                 pass
         for v in FilteredElementCollector(doc).OfClass(View):
             if isinstance(v, ViewSheet) or bool(v.IsTemplate) != want_tpl or not _is_listed_view(v):
                 continue
             vt = _view_type(v)
+            tip = u""
             if field == "title":
                 current = _param_text(v, BuiltInParameter.VIEW_DESCRIPTION)
                 if current is None:
@@ -200,7 +202,9 @@ def collect(doc, kind, field):
                 detail, scope = v.Name, None
             else:
                 current = v.Name
-                detail = u"" if want_tpl else on_sheet.get(_id_int(v.Id), u"Not on sheet")
+                detail, tip = u"", u""
+                if not want_tpl:
+                    detail, tip = on_sheet.get(_id_int(v.Id), (u"Not on sheet", u"Not on sheet"))
                 scope = ("tpl" if want_tpl else "view", vt)
             tpl_id, tpl_name = -1, u""
             if not want_tpl:
@@ -212,6 +216,7 @@ def collect(doc, kind, field):
                 except Exception:
                     pass
             rows.append(dict(id=_id_int(v.Id), group=_pretty(vt), detail=detail,
+                             tip=tip if field != "title" else detail,
                              current=current, scope=scope, vtype=vt,
                              tpl_id=tpl_id, tpl_name=tpl_name))
     elif kind == "sheets":
@@ -664,13 +669,19 @@ XAML = u"""
           </DataGridTemplateColumn.CellTemplate>
         </DataGridTemplateColumn>
         <DataGridTextColumn x:Name="col_group" Header="Group" Width="130" IsReadOnly="True" Binding="{Binding Group}"/>
-        <DataGridTextColumn x:Name="col_detail" Header="Detail" Width="150" IsReadOnly="True" Binding="{Binding Detail}"/>
+        <DataGridTextColumn x:Name="col_detail" Header="Detail" Width="150" IsReadOnly="True" Binding="{Binding Detail}">
+          <DataGridTextColumn.ElementStyle>
+            <Style TargetType="TextBlock">
+              <Setter Property="ToolTip" Value="{Binding DetailTip}"/>
+            </Style>
+          </DataGridTextColumn.ElementStyle>
+        </DataGridTextColumn>
         <DataGridTextColumn x:Name="col_curno" Header="Current number" Width="110" IsReadOnly="True" Binding="{Binding CurNo}" Visibility="Collapsed"/>
         <DataGridTextColumn x:Name="col_newno" Header="New number" Width="120" Binding="{Binding NewNo, UpdateSourceTrigger=PropertyChanged}" Visibility="Collapsed"/>
         <DataGridTextColumn x:Name="col_cur" Header="Current name" Width="*" IsReadOnly="True" Binding="{Binding Current}"/>
         <DataGridTextColumn x:Name="col_new" Header="New name (double-click to type)" Width="*" Binding="{Binding New, UpdateSourceTrigger=PropertyChanged}"/>
         <DataGridTextColumn x:Name="col_tpl" Header="View template" Width="160" IsReadOnly="True" Binding="{Binding CurTpl}" Visibility="Collapsed"/>
-        <DataGridTextColumn x:Name="col_newtpl" Header="New template (double-click to pick)" Width="180" IsReadOnly="True" Binding="{Binding NewTpl}" Visibility="Collapsed"/>
+        <DataGridTextColumn x:Name="col_newtpl" Header="View template (double-click to change)" Width="200" IsReadOnly="True" Binding="{Binding TplShow}" Visibility="Collapsed"/>
         <DataGridTextColumn x:Name="col_check" Header="Check" Width="150" IsReadOnly="True" Binding="{Binding Status}"/>
       </DataGrid.Columns>
     </DataGrid>
@@ -747,7 +758,8 @@ class NameManager(forms.WPFWindow):
         for col, typ in (("Sel", Boolean), ("Id", String), ("Group", String), ("Detail", String),
                          ("Current", String), ("New", String), ("CurNo", String), ("NewNo", String),
                          ("CurTpl", String), ("NewTpl", String), ("CurTplId", String),
-                         ("NewTplId", String), ("VType", String),
+                         ("NewTplId", String), ("VType", String), ("TplShow", String),
+                         ("DetailTip", String),
                          ("Status", String),
                          ("State", String), ("Scope", String), ("InSel", Boolean)):
             self.table.Columns.Add(col, clr.GetClrType(typ))
@@ -822,7 +834,7 @@ class NameManager(forms.WPFWindow):
     # ---------------------------------------------------------------- column fit
     _FIT = (("col_group", "Group"), ("col_detail", "Detail"), ("col_curno", "CurNo"),
             ("col_newno", "NewNo"), ("col_cur", "Current"), ("col_new", "New"),
-            ("col_tpl", "CurTpl"), ("col_newtpl", "NewTpl"), ("col_check", "Status"))
+            ("col_newtpl", "TplShow"), ("col_check", "Status"))
 
     def _text_width(self, text, typeface, size):
         try:
@@ -952,7 +964,8 @@ class NameManager(forms.WPFWindow):
             row["CurNo"] = r.get("number") or u""
             row["NewNo"] = r.get("number") or u""
             tpl_txt = r.get("tpl_name") or (NONE_TPL if "tpl_id" in r else u"")
-            row["CurTpl"] = row["NewTpl"] = tpl_txt
+            row["CurTpl"] = row["NewTpl"] = row["TplShow"] = tpl_txt
+            row["DetailTip"] = r.get("tip") or r["detail"] or u""
             row["CurTplId"] = row["NewTplId"] = str(r.get("tpl_id", -1))
             row["VType"] = r.get("vtype") or u""
             row["Status"] = u""
@@ -973,7 +986,7 @@ class NameManager(forms.WPFWindow):
             has_detail = any(r["detail"] for r in rows)
             self.c("col_detail").Visibility = Visibility.Visible if has_detail else Visibility.Collapsed
         show_tpl = kind == "views"
-        self.c("col_tpl").Visibility = Visibility.Visible if show_tpl else Visibility.Collapsed
+        self.c("col_tpl").Visibility = Visibility.Collapsed
         self.c("col_newtpl").Visibility = Visibility.Visible if show_tpl else Visibility.Collapsed
         self._templates = list_templates(self.doc) if show_tpl else []
 
@@ -1183,6 +1196,7 @@ class NameManager(forms.WPFWindow):
                 r["NewNo"] = r["CurNo"]
                 r["NewTpl"] = r["CurTpl"]
                 r["NewTplId"] = r["CurTplId"]
+                r["TplShow"] = r["CurTpl"]
         finally:
             self._busy = False
         self.validate()
@@ -1331,6 +1345,8 @@ class NameManager(forms.WPFWindow):
             for r in targets:
                 r["NewTpl"] = label
                 r["NewTplId"] = str(tid)
+                r["TplShow"] = (r["CurTpl"] if str(tid) == r["CurTplId"]
+                                else u"{}  \u2192  {}".format(r["CurTpl"], label))
         finally:
             self._busy = False
         self.validate()
