@@ -8,7 +8,7 @@ pyrevit extend ui VsgnUtility https://github.com/t2narch-hub/vsgn.utility.git
 ```
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.144
+**Version:** 1.145
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -84,6 +84,7 @@ pyrevit extensions delete VsgnUtility
 
 ## Changelog
 
+* **1.145** – Name Manager: with several rows selected (Shift / Ctrl), ticking the box of one of them ticks or unticks them all; Space does the same; works for every object type.
 * **1.144** – Name Manager (View Templates): templates in use are shaded green; Delete unused templates button (checked rows, or every unused row shown), with confirmation and one undo.
 * **1.143** – Name Manager (View Templates): Used by column with the number of views using each template ("Unused" when none); hover lists the views; sorts by count.
 * **1.142** – Name Manager (Views): On sheet shows the sheet number only (hover for number and name); view template shown in one column, "old → new" once changed.

@@ -36,7 +36,10 @@ from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent
 from pyrevit import HOST_APP, revit, forms, script
 
 from System import String, Boolean, Action, Int32
-from System.Windows import Visibility, FlowDirection, SystemParameters
+from System.Windows import Visibility, FlowDirection, SystemParameters, RoutedEventHandler
+from System.Windows.Controls import CheckBox
+from System.Windows.Controls.Primitives import ButtonBase
+from System.Windows.Input import Key
 from System.Windows.Media import FormattedText, Typeface, Brushes
 from System.Globalization import CultureInfo
 from System.Windows.Controls import (DataGridCell, DataGridCellInfo, DataGridEditingUnit,
@@ -817,6 +820,11 @@ class NameManager(forms.WPFWindow):
         self.table.ColumnChanged += self.on_tpl_changed
         self.c("btn_fit").Click += lambda s, e: self.autofit(force=True)
         self.c("btn_del_unused").Click += self.on_delete_unused
+        # ticking a box inside a multi-row selection ticks the whole selection
+        self._sel_snapshot = []
+        self.c("grid").PreviewMouseLeftButtonDown += self.on_grid_mouse_down
+        self.c("grid").AddHandler(ButtonBase.ClickEvent, RoutedEventHandler(self.on_grid_click), True)
+        self.c("grid").PreviewKeyDown += self.on_grid_key
         self.c("chk_autofit").Click += lambda s, e: self._save_ui() or self.autofit()
         self._restore_ui()
         self.Closed += self.on_closed
@@ -1348,6 +1356,69 @@ class NameManager(forms.WPFWindow):
         def job(uiapp):
             self.say(open_or_select(uiapp.ActiveUIDocument, kind, eid))
         self.post(job, u"Opening...")
+
+    # ---------------------------------------------------------------- multi-tick
+    def _ancestor(self, node, cls):
+        while node is not None and not isinstance(node, cls):
+            try:
+                node = VisualTreeHelper.GetParent(node)
+            except Exception:
+                return None
+        return node
+
+    def on_grid_mouse_down(self, sender, e):
+        """Remember the selection before the click on a checkbox can change it."""
+        if self._ancestor(e.OriginalSource, CheckBox) is not None:
+            self._sel_snapshot = list(self.c("grid").SelectedItems)
+        else:
+            self._sel_snapshot = []
+
+    def _tick_rows(self, items, value):
+        self._busy = True
+        try:
+            for item in items:
+                try:
+                    item.Row["Sel"] = value
+                except Exception:
+                    pass
+        finally:
+            self._busy = False
+
+    def on_grid_click(self, sender, e):
+        box = e.OriginalSource
+        if not isinstance(box, CheckBox):
+            return
+        item = box.DataContext
+        snap = self._sel_snapshot
+        self._sel_snapshot = []
+        if len(snap) < 2 or item not in snap:
+            return
+        self._tick_rows(snap, bool(box.IsChecked))
+        grid = self.c("grid")
+        try:
+            grid.SelectedItems.Clear()
+            for it in snap:
+                grid.SelectedItems.Add(it)
+        except Exception:
+            pass
+
+    def on_grid_key(self, sender, e):
+        """Space ticks / unticks every selected row (when not typing in a cell)."""
+        if e.Key != Key.Space:
+            return
+        grid = self.c("grid")
+        cell = self._ancestor(e.OriginalSource, DataGridCell)
+        if cell is not None and cell.IsEditing:
+            return
+        items = list(grid.SelectedItems)
+        if not items:
+            return
+        try:
+            value = not all(it.Row["Sel"] == True for it in items)   # noqa: E712
+        except Exception:
+            return
+        self._tick_rows(items, value)
+        e.Handled = True
 
     def on_delete_unused(self, sender, e):
         if self.kind() != "templates":
