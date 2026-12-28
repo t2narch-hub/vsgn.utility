@@ -35,7 +35,8 @@ from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent
 
 from pyrevit import HOST_APP, revit, forms, script
 
-from System import String, Boolean
+from System import String, Boolean, Action
+from System.Windows.Threading import DispatcherPriority
 from System.Data import DataTable
 from System.Collections.Generic import List
 
@@ -290,7 +291,7 @@ def read_name(doc, kind, field, eid):
 UNIQUE_FIELDS = ("view_name", "tpl_name", "sheet_number", "family_name", "type_name")
 
 
-def apply_renames(doc, kind, field, changes):
+def apply_renames(doc, kind, field, changes, progress=None):
     """changes: list of (id, old, new). Two passes (temporary names first) so
     names can be swapped (A -> B and B -> A). Returns (done, failures)."""
     done, failures = 0, []
@@ -298,8 +299,14 @@ def apply_renames(doc, kind, field, changes):
     t.Start()
     try:
         staged = []
-        if field in UNIQUE_FIELDS and len(changes) > 1:
+        two_pass = field in UNIQUE_FIELDS and len(changes) > 1
+        steps = len(changes) * (2 if two_pass else 1)
+        step = 0
+        if two_pass:
             for i, (eid, old, new) in enumerate(changes):
+                step += 1
+                if progress is not None and step % 25 == 0:
+                    progress(step, steps)
                 try:
                     write_name(doc, kind, field, eid, u"{}_vsgntmp{}".format(old, i))
                     staged.append((eid, old, new))
@@ -308,6 +315,9 @@ def apply_renames(doc, kind, field, changes):
         else:
             staged = list(changes)
         for eid, old, new in staged:
+            step += 1
+            if progress is not None and step % 25 == 0:
+                progress(step, steps)
             try:
                 write_name(doc, kind, field, eid, new)
                 done += 1
@@ -425,10 +435,15 @@ XAML = u"""
     </Style>
     <Style TargetType="TextBox">
       <Setter Property="Margin" Value="3"/>
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
       <Setter Property="VerticalContentAlignment" Value="Center"/>
     </Style>
     <Style TargetType="ComboBox">
       <Setter Property="Margin" Value="3"/>
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
     </Style>
     <Style TargetType="CheckBox">
       <Setter Property="Margin" Value="6,3"/>
@@ -436,6 +451,7 @@ XAML = u"""
     </Style>
     <Style TargetType="TextBlock">
       <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="0,0,2,0"/>
     </Style>
   </Window.Resources>
   <Grid Margin="10">
@@ -463,7 +479,7 @@ XAML = u"""
       <ComboBox Grid.Column="5" x:Name="cb_group"/>
       <TextBlock Grid.Column="6" Text="  Search:"/>
       <TextBox Grid.Column="7" x:Name="tb_search"/>
-      <Button Grid.Column="8" x:Name="btn_refresh" Content="Refresh"/>
+      <Button Grid.Column="8" x:Name="btn_refresh" Content="Refresh" Height="26" VerticalAlignment="Center" Padding="8,0"/>
     </Grid>
 
     <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,2,0,4">
@@ -532,12 +548,15 @@ XAML = u"""
     <Grid Grid.Row="4" Margin="0,6,0,0">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
-        <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
       <Button Grid.Column="0" x:Name="btn_preview" Content="Preview rules"/>
       <Button Grid.Column="1" x:Name="btn_reset" Content="Reset"/>
-      <TextBlock Grid.Column="2" x:Name="status" Margin="10,0" TextWrapping="Wrap" Foreground="#555555"/>
-      <Button Grid.Column="3" x:Name="btn_apply" Content="Apply to model" FontWeight="Bold" Padding="16,6"/>
+      <ProgressBar Grid.Column="2" x:Name="progress" Width="180" Height="14" Margin="10,0"
+                   VerticalAlignment="Center" Minimum="0" Maximum="100" Value="0"/>
+      <TextBlock Grid.Column="3" x:Name="status" Margin="6,0" TextWrapping="Wrap" Foreground="#555555"/>
+      <Button Grid.Column="4" x:Name="btn_apply" Content="Apply to model" FontWeight="Bold" Padding="16,6"/>
     </Grid>
   </Grid>
 </Window>
@@ -617,6 +636,21 @@ class NameManager(forms.WPFWindow):
         fields = KINDS[max(self.c("cb_kind").SelectedIndex, 0)][2]
         return fields[max(self.c("cb_field").SelectedIndex, 0)][0]
 
+    def progress(self, done, total):
+        """Move the progress bar and let WPF repaint (work runs on Revit's UI thread)."""
+        bar = self.c("progress")
+        if total <= 0:
+            bar.IsIndeterminate, bar.Value = False, 0
+        elif done < 0:
+            bar.IsIndeterminate = True
+        else:
+            bar.IsIndeterminate = False
+            bar.Value = 100.0 * done / total
+        try:
+            self.Dispatcher.Invoke(Action(lambda: None), DispatcherPriority.Background)
+        except Exception:
+            pass
+
     def post(self, job, message=u"Working..."):
         self.say(message)
         self.handler.jobs.append(job)
@@ -640,6 +674,7 @@ class NameManager(forms.WPFWindow):
             return
         self.doc = uidoc.Document
         kind, field = self.kind(), self.field()
+        self.progress(-1, 1)
         rows = collect(self.doc, kind, field)
         sel = selected_ids(uidoc, kind) if self.c("chk_selected").IsChecked else set()
         rows.sort(key=lambda r: (r["group"].lower(), r["current"].lower()))
@@ -681,6 +716,7 @@ class NameManager(forms.WPFWindow):
         cb.SelectedItem = keep if keep in groups else ALL
         self._busy = False
         self.apply_filter()
+        self.progress(0, 0)
         self.say(u"{} {} loaded.".format(len(rows), KINDS[self.c('cb_kind').SelectedIndex][1].lower()))
 
     # ---------------------------------------------------------------- filter
@@ -804,19 +840,32 @@ class NameManager(forms.WPFWindow):
         if not (find or prefix or suffix or case != u"Keep case"):
             self.say(u"Type a Find text, a prefix, a suffix or pick a letter case first.")
             return
+        # Each preview starts from the current names: rules from an earlier preview
+        # are dropped and only the rules typed now are applied.
         self._busy = True
         try:
-            for r in self.target_rows():
-                r["New"] = apply_rules(r["New"] or u"", find, repl, match_case, prefix, suffix, case)
+            for r in self.table.Rows:
+                r["New"] = r["Current"]
+            rows = self.target_rows()
+            total = len(rows)
+            for i, r in enumerate(rows):
+                r["New"] = apply_rules(r["Current"] or u"", find, repl, match_case, prefix, suffix, case)
+                if i % 200 == 0:
+                    self.progress(i, total)
         finally:
             self._busy = False
+        self.progress(total, total)
         self.validate()
         self.apply_filter()
+        self.progress(0, 0)
 
     def on_reset(self, sender, e):
+        for name in ("tb_find", "tb_repl", "tb_prefix", "tb_suffix"):
+            self.c(name).Text = u""
+        self.c("cb_case").SelectedIndex = 0
         self._busy = True
         try:
-            for r in self.target_rows():
+            for r in self.table.Rows:
                 r["New"] = r["Current"]
         finally:
             self._busy = False
@@ -843,7 +892,9 @@ class NameManager(forms.WPFWindow):
         kind, field = self.kind(), self.field()
 
         def job(uiapp):
-            done, failures = apply_renames(uiapp.ActiveUIDocument.Document, kind, field, changes)
+            self.progress(0, len(changes))
+            done, failures = apply_renames(uiapp.ActiveUIDocument.Document, kind, field, changes,
+                                           progress=self.progress)
             self.load(uiapp)
             text = u"Renamed {} item(s).".format(done)
             if failures:
