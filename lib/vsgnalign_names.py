@@ -35,7 +35,7 @@ from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent
 
 from pyrevit import HOST_APP, revit, forms, script
 
-from System import String, Boolean, Action
+from System import String, Boolean, Action, Int32
 from System.Windows import Visibility, FlowDirection, SystemParameters
 from System.Windows.Media import FormattedText, Typeface, Brushes
 from System.Globalization import CultureInfo
@@ -181,6 +181,17 @@ def collect(doc, kind, field):
     if kind in ("views", "templates"):
         want_tpl = kind == "templates"
         on_sheet = {}
+        users = {}                     # template id -> names of the views using it
+        if want_tpl:
+            for v in FilteredElementCollector(doc).OfClass(View):
+                try:
+                    if v.IsTemplate:
+                        continue
+                    tid = v.ViewTemplateId
+                    if tid is not None and tid != ElementId.InvalidElementId:
+                        users.setdefault(_id_int(tid), []).append(v.Name)
+                except Exception:
+                    pass
         if not want_tpl:
             try:
                 for vp in FilteredElementCollector(doc).OfClass(Viewport):
@@ -194,7 +205,7 @@ def collect(doc, kind, field):
             if isinstance(v, ViewSheet) or bool(v.IsTemplate) != want_tpl or not _is_listed_view(v):
                 continue
             vt = _view_type(v)
-            tip = u""
+            tip, count = u"", 0
             if field == "title":
                 current = _param_text(v, BuiltInParameter.VIEW_DESCRIPTION)
                 if current is None:
@@ -203,8 +214,16 @@ def collect(doc, kind, field):
             else:
                 current = v.Name
                 detail, tip = u"", u""
-                if not want_tpl:
+                if want_tpl:
+                    used = sorted(users.get(_id_int(v.Id), []), key=lambda n: n.lower())
+                    n = len(used)
+                    detail = u"Unused" if not n else u"{} view{}".format(n, u"" if n == 1 else u"s")
+                    tip = u"Not used by any view" if not n else u"\n".join(
+                        used[:40] + ([u"... and {} more".format(n - 40)] if n > 40 else []))
+                    count = n
+                else:
                     detail, tip = on_sheet.get(_id_int(v.Id), (u"Not on sheet", u"Not on sheet"))
+                    count = 0
                 scope = ("tpl" if want_tpl else "view", vt)
             tpl_id, tpl_name = -1, u""
             if not want_tpl:
@@ -216,7 +235,7 @@ def collect(doc, kind, field):
                 except Exception:
                     pass
             rows.append(dict(id=_id_int(v.Id), group=_pretty(vt), detail=detail,
-                             tip=tip if field != "title" else detail,
+                             tip=tip if field != "title" else detail, count=count,
                              current=current, scope=scope, vtype=vt,
                              tpl_id=tpl_id, tpl_name=tpl_name))
     elif kind == "sheets":
@@ -759,7 +778,7 @@ class NameManager(forms.WPFWindow):
                          ("Current", String), ("New", String), ("CurNo", String), ("NewNo", String),
                          ("CurTpl", String), ("NewTpl", String), ("CurTplId", String),
                          ("NewTplId", String), ("VType", String), ("TplShow", String),
-                         ("DetailTip", String),
+                         ("DetailTip", String), ("DetailNum", Int32),
                          ("Status", String),
                          ("State", String), ("Scope", String), ("InSel", Boolean)):
             self.table.Columns.Add(col, clr.GetClrType(typ))
@@ -966,6 +985,7 @@ class NameManager(forms.WPFWindow):
             tpl_txt = r.get("tpl_name") or (NONE_TPL if "tpl_id" in r else u"")
             row["CurTpl"] = row["NewTpl"] = row["TplShow"] = tpl_txt
             row["DetailTip"] = r.get("tip") or r["detail"] or u""
+            row["DetailNum"] = r.get("count") or 0
             row["CurTplId"] = row["NewTplId"] = str(r.get("tpl_id", -1))
             row["VType"] = r.get("vtype") or u""
             row["Status"] = u""
@@ -977,11 +997,14 @@ class NameManager(forms.WPFWindow):
         self._busy = False
         self.validate()
 
-        detail_headers = {"title": u"View name", "view_name": u"On sheet", "sheet_number": u"Sheet name",
+        detail_headers = {"title": u"View name", "view_name": u"On sheet", "tpl_name": u"Used by",
+                          "sheet_number": u"Sheet name",
                           "sheet_name": u"Sheet number", "families": u"Types",
                           "types": u"Family"}
         self.c("col_detail").Header = detail_headers.get(field, detail_headers.get(kind, u"Detail"))
         self._show_sheet_columns(kind == "sheets")
+        # "Used by" sorts by the number of views, not alphabetically
+        self.c("col_detail").SortMemberPath = "DetailNum" if kind == "templates" else "Detail"
         if kind != "sheets":
             has_detail = any(r["detail"] for r in rows)
             self.c("col_detail").Visibility = Visibility.Visible if has_detail else Visibility.Collapsed
