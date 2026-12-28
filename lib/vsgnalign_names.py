@@ -29,7 +29,7 @@ except Exception:
 
 from Autodesk.Revit.DB import (
     FilteredElementCollector, View, ViewSheet, ViewType, ViewSchedule, Family,
-    Element, ElementType, BuiltInParameter, Transaction, ElementId,
+    Element, ElementType, BuiltInParameter, Transaction, TransactionGroup, ElementId,
 )
 from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent
 
@@ -72,6 +72,7 @@ KINDS = [
     ("types", u"Types", [("type_name", u"Type Name")]),
 ]
 ALL = u"(All)"
+NONE_TPL = u"<None>"
 SKIP_VIEW_TYPES = ("ProjectBrowser", "SystemBrowser", "Internal", "Undefined", "DrawingSheet")
 
 _WINDOW = None
@@ -190,8 +191,18 @@ def collect(doc, kind, field):
             else:
                 current, detail = v.Name, u""
                 scope = ("tpl" if want_tpl else "view", vt)
+            tpl_id, tpl_name = -1, u""
+            if not want_tpl:
+                try:
+                    tid = v.ViewTemplateId
+                    if tid is not None and tid != ElementId.InvalidElementId:
+                        tpl = doc.GetElement(tid)
+                        tpl_id, tpl_name = _id_int(tid), (tpl.Name if tpl is not None else u"")
+                except Exception:
+                    pass
             rows.append(dict(id=_id_int(v.Id), group=_pretty(vt), detail=detail,
-                             current=current, scope=scope))
+                             current=current, scope=scope, vtype=vt,
+                             tpl_id=tpl_id, tpl_name=tpl_name))
     elif kind == "sheets":
         for s in FilteredElementCollector(doc).OfClass(ViewSheet):
             group = u"Placeholder" if getattr(s, "IsPlaceholder", False) else u"Sheet"
@@ -339,6 +350,43 @@ def apply_renames(doc, kind, field, changes, progress=None):
                     write_name(doc, kind, field, eid, old)   # undo the temporary name
                 except Exception:
                     pass
+        t.Commit()
+    except Exception:
+        if t.HasStarted() and not t.HasEnded():
+            t.RollBack()
+        raise
+    return done, failures
+
+
+def list_templates(doc):
+    """[(id int, name, view type)] of every view template, sorted by name."""
+    out = []
+    for v in FilteredElementCollector(doc).OfClass(View):
+        try:
+            if v.IsTemplate:
+                out.append((_id_int(v.Id), v.Name, _view_type(v)))
+        except Exception:
+            pass
+    out.sort(key=lambda t: t[1].lower())
+    return out
+
+
+def apply_templates(doc, changes):
+    """changes: list of (view id, view name, template id or -1). Returns (done, failures)."""
+    done, failures = 0, []
+    t = Transaction(doc, u"Vsgn-Utility - Set View Templates")
+    t.Start()
+    try:
+        for vid, vname, tid in changes:
+            try:
+                v = doc.GetElement(_eid(vid))
+                new_id = ElementId.InvalidElementId if tid < 0 else _eid(tid)
+                if new_id != ElementId.InvalidElementId and not v.IsValidViewTemplate(new_id):
+                    raise Exception(u"template does not fit this view type")
+                v.ViewTemplateId = new_id
+                done += 1
+            except Exception as ex:
+                failures.append((vname, u"template", ex))
         t.Commit()
     except Exception:
         if t.HasStarted() and not t.HasEnded():
@@ -610,6 +658,8 @@ XAML = u"""
         <DataGridTextColumn x:Name="col_newno" Header="New number" Width="120" Binding="{Binding NewNo, UpdateSourceTrigger=PropertyChanged}" Visibility="Collapsed"/>
         <DataGridTextColumn x:Name="col_cur" Header="Current name" Width="*" IsReadOnly="True" Binding="{Binding Current}"/>
         <DataGridTextColumn x:Name="col_new" Header="New name (double-click to type)" Width="*" Binding="{Binding New, UpdateSourceTrigger=PropertyChanged}"/>
+        <DataGridTextColumn x:Name="col_tpl" Header="View template" Width="160" IsReadOnly="True" Binding="{Binding CurTpl}" Visibility="Collapsed"/>
+        <DataGridTextColumn x:Name="col_newtpl" Header="New template (double-click to pick)" Width="180" IsReadOnly="True" Binding="{Binding NewTpl}" Visibility="Collapsed"/>
         <DataGridTextColumn x:Name="col_check" Header="Check" Width="150" IsReadOnly="True" Binding="{Binding Status}"/>
       </DataGrid.Columns>
     </DataGrid>
@@ -680,10 +730,13 @@ class NameManager(forms.WPFWindow):
         self._scopes = {}
         self._kind_index = 0
         self._applied = {}      # id -> values written by the last Apply (green rows)
+        self._templates = []    # (id, name, view type) of every view template
 
         self.table = DataTable("names")
         for col, typ in (("Sel", Boolean), ("Id", String), ("Group", String), ("Detail", String),
                          ("Current", String), ("New", String), ("CurNo", String), ("NewNo", String),
+                         ("CurTpl", String), ("NewTpl", String), ("CurTplId", String),
+                         ("NewTplId", String), ("VType", String),
                          ("Status", String),
                          ("State", String), ("Scope", String), ("InSel", Boolean)):
             self.table.Columns.Add(col, clr.GetClrType(typ))
@@ -713,6 +766,7 @@ class NameManager(forms.WPFWindow):
         self.c("btn_apply").Click += self.on_apply
         self.c("grid").PreviewMouseDoubleClick += self.on_double_click
         self.c("grid").CellEditEnding += self.on_cell_edit_ending
+        self.table.ColumnChanged += self.on_tpl_changed
         self.c("btn_fit").Click += lambda s, e: self.autofit(force=True)
         self.c("chk_autofit").Click += lambda s, e: self._save_ui() or self.autofit()
         self._restore_ui()
@@ -757,7 +811,7 @@ class NameManager(forms.WPFWindow):
     # ---------------------------------------------------------------- column fit
     _FIT = (("col_group", "Group"), ("col_detail", "Detail"), ("col_curno", "CurNo"),
             ("col_newno", "NewNo"), ("col_cur", "Current"), ("col_new", "New"),
-            ("col_check", "Status"))
+            ("col_tpl", "CurTpl"), ("col_newtpl", "NewTpl"), ("col_check", "Status"))
 
     def _text_width(self, text, typeface, size):
         try:
@@ -877,6 +931,10 @@ class NameManager(forms.WPFWindow):
             row["New"] = r["current"]
             row["CurNo"] = r.get("number") or u""
             row["NewNo"] = r.get("number") or u""
+            tpl_txt = r.get("tpl_name") or (NONE_TPL if "tpl_id" in r else u"")
+            row["CurTpl"] = row["NewTpl"] = tpl_txt
+            row["CurTplId"] = row["NewTplId"] = str(r.get("tpl_id", -1))
+            row["VType"] = r.get("vtype") or u""
             row["Status"] = u""
             row["State"] = u""
             row["Scope"] = scope
@@ -891,6 +949,10 @@ class NameManager(forms.WPFWindow):
                           "types": u"Family"}
         self.c("col_detail").Header = detail_headers.get(field, detail_headers.get(kind, u"Detail"))
         self._show_sheet_columns(kind == "sheets")
+        show_tpl = kind == "views"
+        self.c("col_tpl").Visibility = Visibility.Visible if show_tpl else Visibility.Collapsed
+        self.c("col_newtpl").Visibility = Visibility.Visible if show_tpl else Visibility.Collapsed
+        self._templates = list_templates(self.doc) if show_tpl else []
 
         groups = sorted(set(r["group"] for r in rows), key=lambda g: g.lower())
         keep = self.c("cb_group").SelectedItem
@@ -917,7 +979,8 @@ class NameManager(forms.WPFWindow):
         if text:
             pat = _like(text)
             parts.append(u"(Current LIKE '%{0}%' OR New LIKE '%{0}%' OR Detail LIKE '%{0}%'"
-                         u" OR CurNo LIKE '%{0}%' OR NewNo LIKE '%{0}%')".format(pat))
+                         u" OR CurNo LIKE '%{0}%' OR NewNo LIKE '%{0}%'"
+                         u" OR CurTpl LIKE '%{0}%' OR NewTpl LIKE '%{0}%')".format(pat))
         if self.c("chk_changed").IsChecked:
             parts.append(u"State <> ''")
         if self.c("chk_selected").IsChecked:
@@ -981,15 +1044,21 @@ class NameManager(forms.WPFWindow):
                             state, status = u"error", err
                         elif no_ch and finals.get((r["Scope"], new_no), 0) > 1:
                             state, status = u"error", u"Number already used"
-                elif new != cur:
-                    state, status = u"change", u"Will rename"
-                    err = problem(new, u"name")
-                    if err:
-                        state, status = u"error", err
-                    elif r["Scope"] and finals.get((r["Scope"], new), 0) > 1:
-                        state, status = u"error", u"Name already used"
-                if not state and self._applied.get(r["Id"]) == (r["CurNo"], r["Current"]):
-                    state, status = u"done", u"Renamed"
+                else:
+                    tpl_ch = (r["NewTplId"] or u"-1") != (r["CurTplId"] or u"-1")
+                    if new != cur:
+                        state = u"change"
+                        status = u"Rename + template" if tpl_ch else u"Will rename"
+                        err = problem(new, u"name")
+                        if err:
+                            state, status = u"error", err
+                        elif r["Scope"] and finals.get((r["Scope"], new), 0) > 1:
+                            state, status = u"error", u"Name already used"
+                    elif tpl_ch:
+                        state, status = u"change", u"New template"
+                if not state and r["Id"] in self._applied and \
+                        self._applied[r["Id"]] == (r["CurNo"], r["Current"], r["CurTplId"]):
+                    state, status = u"done", u"Done"
                 if r["State"] != state:
                     r["State"] = state
                 if r["Status"] != status:
@@ -1089,6 +1158,8 @@ class NameManager(forms.WPFWindow):
             for r in self.table.Rows:
                 r["New"] = r["Current"]
                 r["NewNo"] = r["CurNo"]
+                r["NewTpl"] = r["CurTpl"]
+                r["NewTplId"] = r["CurTplId"]
         finally:
             self._busy = False
         self.validate()
@@ -1105,32 +1176,57 @@ class NameManager(forms.WPFWindow):
                        for r in self.table.Rows if r["State"] == u"change"]
         else:
             changes = [(int(r["Id"]), r["Current"], r["New"]) for r in self.table.Rows
-                       if r["State"] == u"change"]
+                       if r["State"] == u"change" and r["New"] != r["Current"]]
+        tpl_changes = []
+        if kind == "views":
+            tpl_changes = [(int(r["Id"]), r["New"], int(r["NewTplId"] or -1)) for r in self.table.Rows
+                           if r["State"] == u"change" and r["NewTplId"] != r["CurTplId"]]
         n_err = sum(1 for r in self.table.Rows if r["State"] == u"error")
-        if not changes:
-            self.say(u"Nothing to rename." + (u" Fix the rows marked in red first." if n_err else u""))
+        if not changes and not tpl_changes:
+            self.say(u"Nothing to change." + (u" Fix the rows marked in red first." if n_err else u""))
             return
-        msg = u"Rename {} item(s) in the model?".format(len(changes))
+        parts = []
+        if changes:
+            parts.append(u"rename {} item(s)".format(len(changes)))
+        if tpl_changes:
+            parts.append(u"change the view template of {} view(s)".format(len(tpl_changes)))
+        msg = u"{} in the model?".format(u" and ".join(parts)).capitalize()
         if n_err:
             msg += u"\n{} row(s) with errors are skipped.".format(n_err)
-        msg += u"\nOne Ctrl+Z in Revit undoes the whole rename."
+        msg += u"\nOne Ctrl+Z in Revit undoes all of it."
         if not forms.alert(msg, yes=True, no=True, title=TITLE):
             return
-        if kind == "sheets":
-            expected = dict((str(c[0]), (c[2], c[4])) for c in changes)
-        else:
-            expected = dict((str(c[0]), (u"", c[2])) for c in changes)
+        expected = {}
+        for r in self.table.Rows:
+            if r["State"] != u"change":
+                continue
+            expected[r["Id"]] = (r["NewNo"] if kind == "sheets" else r["CurNo"], r["New"], r["NewTplId"])
 
         def job(uiapp):
             self._applied = expected
             self.progress(0, len(changes))
             doc = uiapp.ActiveUIDocument.Document
-            if kind == "sheets":
-                done, failures = apply_sheet_renames(doc, changes, progress=self.progress)
-            else:
-                done, failures = apply_renames(doc, kind, field, changes, progress=self.progress)
+            group = TransactionGroup(doc, u"Vsgn-Utility - Name Manager")
+            group.Start()
+            try:
+                done, failures = 0, []
+                if kind == "sheets":
+                    done, failures = apply_sheet_renames(doc, changes, progress=self.progress)
+                elif changes:
+                    done, failures = apply_renames(doc, kind, field, changes, progress=self.progress)
+                n_tpl = 0
+                if tpl_changes:
+                    n_tpl, f2 = apply_templates(doc, tpl_changes)
+                    failures += f2
+                group.Assimilate()
+            except Exception:
+                if group.HasStarted() and not group.HasEnded():
+                    group.RollBack()
+                raise
             self.load(uiapp)
             text = u"Renamed {} item(s).".format(done)
+            if tpl_changes:
+                text += u" Template set on {} view(s).".format(n_tpl)
             if failures:
                 text += u" {} failed.".format(len(failures))
                 lines = [u"{} -> {}: {}".format(o, n, ex) for o, n, ex in failures[:15]]
@@ -1161,6 +1257,10 @@ class NameManager(forms.WPFWindow):
         cell = node
         if cell is None:
             return
+        if cell.Column is self.c("col_newtpl") or cell.Column is self.c("col_tpl"):
+            e.Handled = True
+            self.pick_template(cell.DataContext.Row)
+            return
         if not cell.Column.IsReadOnly:
             if not cell.IsEditing:
                 grid.SelectedItem = cell.DataContext
@@ -1178,6 +1278,42 @@ class NameManager(forms.WPFWindow):
         def job(uiapp):
             self.say(open_or_select(uiapp.ActiveUIDocument, kind, eid))
         self.post(job, u"Opening...")
+
+    def on_tpl_changed(self, sender, e):
+        if not self._busy and e.Column.ColumnName == "NewTplId":
+            self.validate()
+
+    def pick_template(self, row):
+        """Searchable list of the templates that fit this view's type. When the
+        row is checked, the choice goes to every checked view of the same type."""
+        vtype = row["VType"]
+        fits = [t for t in self._templates if t[2] == vtype] or list(self._templates)
+        names = {}
+        for tid, name, vt in fits:
+            label = name if name not in names else u"{} ({})".format(name, _pretty(vt))
+            names[label] = tid
+        options = [NONE_TPL] + sorted(names.keys(), key=lambda n: n.lower())
+        picked = forms.SelectFromList.show(
+            options, title=u"View template for: {}".format(row["Current"]),
+            button_name=u"Use this template", multiselect=False, width=520, height=600)
+        if not picked:
+            return
+        tid = -1 if picked == NONE_TPL else names[picked]
+        label = NONE_TPL if tid < 0 else dict((t[0], t[1]) for t in fits).get(tid, picked)
+        targets = [row]
+        if row["Sel"] == True:   # noqa: E712
+            targets = [r for r in self.table.Rows if r["Sel"] == True and r["VType"] == vtype]  # noqa: E712
+        self._busy = True
+        try:
+            for r in targets:
+                r["NewTpl"] = label
+                r["NewTplId"] = str(tid)
+        finally:
+            self._busy = False
+        self.validate()
+        self.apply_filter()
+        if len(targets) > 1:
+            self.say(u"Template staged on {} checked view(s). ".format(len(targets)) + self.c("status").Text)
 
     def on_closed(self, sender, e):
         global _WINDOW
