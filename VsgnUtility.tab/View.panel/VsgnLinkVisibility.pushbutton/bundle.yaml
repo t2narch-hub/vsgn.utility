@@ -1,7 +1,0 @@
-title: "Link\nVisibility"
-tooltip: >-
-  Hide categories such as Matchline, Property Lines or Site in all Revit links
-  shown in the active view at once. Checked links are set to <By Host View>
-  and the ticked categories are hidden in the view (host elements of those
-  categories too). One Ctrl+Z undoes it. Revit 2024.2 or later for the link part.
-author: Tu Thanh Nhan
