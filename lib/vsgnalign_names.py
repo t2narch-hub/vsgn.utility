@@ -37,7 +37,7 @@ from pyrevit import HOST_APP, revit, forms, script
 
 from System import String, Boolean, Action
 from System.Windows import Visibility
-from System.Windows.Controls import DataGridCell, DataGridCellInfo
+from System.Windows.Controls import DataGridCell, DataGridCellInfo, DataGridEditingUnit
 from System.Windows.Media import VisualTreeHelper
 from System.Windows.Threading import DispatcherPriority
 from System.Data import DataTable
@@ -551,9 +551,29 @@ XAML = u"""
               CanUserDeleteRows="False" SelectionMode="Extended" HeadersVisibility="Column"
               GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#E6E6E6"
               EnableRowVirtualization="True">
+      <DataGrid.CellStyle>
+        <Style TargetType="DataGridCell">
+          <Setter Property="Background" Value="Transparent"/>
+          <Setter Property="BorderThickness" Value="0"/>
+          <Style.Triggers>
+            <Trigger Property="IsSelected" Value="True">
+              <Setter Property="Background" Value="Transparent"/>
+              <Setter Property="Foreground" Value="Black"/>
+              <Setter Property="BorderBrush" Value="#3B7DDD"/>
+              <Setter Property="BorderThickness" Value="0,1"/>
+            </Trigger>
+          </Style.Triggers>
+        </Style>
+      </DataGrid.CellStyle>
       <DataGrid.RowStyle>
         <Style TargetType="DataGridRow">
           <Style.Triggers>
+            <Trigger Property="IsSelected" Value="True">
+              <Setter Property="Background" Value="#DCEBFA"/>
+            </Trigger>
+            <DataTrigger Binding="{Binding State}" Value="done">
+              <Setter Property="Background" Value="#DDF3E2"/>
+            </DataTrigger>
             <DataTrigger Binding="{Binding State}" Value="change">
               <Setter Property="Background" Value="#FFF6D8"/>
             </DataTrigger>
@@ -575,9 +595,9 @@ XAML = u"""
         <DataGridTextColumn Header="Group" Width="130" IsReadOnly="True" Binding="{Binding Group}"/>
         <DataGridTextColumn x:Name="col_detail" Header="Detail" Width="150" IsReadOnly="True" Binding="{Binding Detail}"/>
         <DataGridTextColumn x:Name="col_curno" Header="Current number" Width="110" IsReadOnly="True" Binding="{Binding CurNo}" Visibility="Collapsed"/>
-        <DataGridTextColumn x:Name="col_newno" Header="New number" Width="120" Binding="{Binding NewNo, UpdateSourceTrigger=LostFocus}" Visibility="Collapsed"/>
+        <DataGridTextColumn x:Name="col_newno" Header="New number" Width="120" Binding="{Binding NewNo, UpdateSourceTrigger=PropertyChanged}" Visibility="Collapsed"/>
         <DataGridTextColumn Header="Current name" Width="*" IsReadOnly="True" Binding="{Binding Current}"/>
-        <DataGridTextColumn x:Name="col_new" Header="New name (double-click to type)" Width="*" Binding="{Binding New, UpdateSourceTrigger=LostFocus}"/>
+        <DataGridTextColumn x:Name="col_new" Header="New name (double-click to type)" Width="*" Binding="{Binding New, UpdateSourceTrigger=PropertyChanged}"/>
         <DataGridTextColumn Header="Check" Width="150" IsReadOnly="True" Binding="{Binding Status}"/>
       </DataGrid.Columns>
     </DataGrid>
@@ -647,6 +667,7 @@ class NameManager(forms.WPFWindow):
         self._busy = False
         self._scopes = {}
         self._kind_index = 0
+        self._applied = {}      # id -> values written by the last Apply (green rows)
 
         self.table = DataTable("names")
         for col, typ in (("Sel", Boolean), ("Id", String), ("Group", String), ("Detail", String),
@@ -679,6 +700,7 @@ class NameManager(forms.WPFWindow):
         self.c("btn_reset").Click += self.on_reset
         self.c("btn_apply").Click += self.on_apply
         self.c("grid").PreviewMouseDoubleClick += self.on_double_click
+        self.c("grid").CellEditEnding += self.on_cell_edit_ending
         self.Closed += self.on_closed
 
         self.load(uiapp)   # constructed inside the command -> valid API context
@@ -771,6 +793,7 @@ class NameManager(forms.WPFWindow):
             self.table.Rows.Add(row)
         self.table.EndLoadData()
         self._busy = False
+        self.validate()
 
         detail_headers = {"title": u"View name", "sheet_number": u"Sheet name",
                           "sheet_name": u"Sheet number", "families": u"Types",
@@ -873,6 +896,8 @@ class NameManager(forms.WPFWindow):
                         state, status = u"error", err
                     elif r["Scope"] and finals.get((r["Scope"], new), 0) > 1:
                         state, status = u"error", u"Name already used"
+                if not state and self._applied.get(r["Id"]) == (r["CurNo"], r["Current"]):
+                    state, status = u"done", u"Renamed"
                 if r["State"] != state:
                     r["State"] = state
                 if r["Status"] != status:
@@ -907,6 +932,7 @@ class NameManager(forms.WPFWindow):
             self._busy = False
             return
         self._kind_index = self.c("cb_kind").SelectedIndex
+        self._applied = {}
         self._fill_fields()
         self.post(self.load, u"Loading...")
 
@@ -998,7 +1024,13 @@ class NameManager(forms.WPFWindow):
         msg += u"\nOne Ctrl+Z in Revit undoes the whole rename."
         if not forms.alert(msg, yes=True, no=True, title=TITLE):
             return
+        if kind == "sheets":
+            expected = dict((str(c[0]), (c[2], c[4])) for c in changes)
+        else:
+            expected = dict((str(c[0]), (u"", c[2])) for c in changes)
+
         def job(uiapp):
+            self._applied = expected
             self.progress(0, len(changes))
             doc = uiapp.ActiveUIDocument.Document
             if kind == "sheets":
@@ -1014,6 +1046,15 @@ class NameManager(forms.WPFWindow):
                             title=TITLE)
             self.say(text)
         self.post(job, u"Renaming...")
+
+    def on_cell_edit_ending(self, sender, e):
+        def later():
+            try:
+                self.c("grid").CommitEdit(DataGridEditingUnit.Row, True)
+            except Exception:
+                pass
+            self.validate()
+        self.Dispatcher.BeginInvoke(Action(later), DispatcherPriority.Background)
 
     def on_double_click(self, sender, e):
         """Double-click on an editable cell starts typing in it right away;
