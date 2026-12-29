@@ -1,3 +1,4 @@
 title: Manage
 layout:
   - VsgnNameManager
+  - VsgnCadManager

@@ -1,0 +1,7 @@
+title: "CAD\nManager"
+tooltip: >-
+  Every CAD file in the project in one list: links, imports, CAD types with no
+  instance left and CAD inside families (Deep scan opens the families that are
+  not placed). Double-click jumps to the view of a view-specific CAD, or shows
+  the instances of a family. Delete removes the checked CAD in one undo.
+author: Tu Thanh Nhan

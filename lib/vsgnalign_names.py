@@ -8,7 +8,7 @@ Review and batch-rename, in one modeless window:
     View Templates  Name
     Sheets          Sheet Number, Sheet Name
     Families        Family Name (loadable and in-place families)
-    Types           Type Name (family types and system types, e.g. wall types)
+    Dimension Styles  Style Name (with the number of dimensions using each)
 
 Edits are staged in the grid (find & replace, prefix, suffix, letter case or
 typing in the "New" cell), checked before anything is written (empty names,
@@ -74,7 +74,6 @@ KINDS = [
     # the rules (Find / Replace / Prefix ...) work on.
     ("sheets", u"Sheets", [("sheet_name", u"Rules: Sheet Name"), ("sheet_number", u"Rules: Sheet Number")]),
     ("families", u"Families", [("family_name", u"Family Name")]),
-    ("types", u"Types", [("type_name", u"Type Name")]),
     ("dimstyles", u"Dimension Styles", [("dim_name", u"Style Name")]),
 ]
 ALL = u"(All)"
