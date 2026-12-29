@@ -8,7 +8,7 @@ pyrevit extend ui VsgnUtility https://github.com/t2narch-hub/vsgn.utility.git
 ```
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.148
+**Version:** 1.149
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -85,6 +85,7 @@ pyrevit extensions delete VsgnUtility
 
 ## Changelog
 
+* **1.149** – Name Manager (Dimension Styles): Replace dims with column: double-click to pick another style of the same kind; on Apply every dimension of the old style moves to it (checked rows of the same kind together), in the same undo as the renames.
 * **1.148** – Short one-line tooltips on every button (the full description stays in this guide); author line removed from tooltips.
 * **1.147** – New **CAD Manager** (Manage panel). Name Manager: Types removed (replaced by CAD Manager).
 * **1.146** – Name Manager: new object Dimension Styles (grouped by Linear / Angular / Radial / Spot..., Used by = number of placed dimensions, hover lists the views, used styles shaded green, Delete unused dim styles). Double-click selects the dimensions of a style.

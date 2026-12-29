@@ -331,7 +331,7 @@ def collect(doc, kind, field):
                 [u"{}  ({})".format(v, c) for v, c in views[:40]] +
                 ([u"... and {} more view(s)".format(len(views) - 40)] if len(views) > 40 else []))
             rows.append(dict(id=_id_int(t.Id), group=group, detail=detail, tip=tip, count=n,
-                             current=name, scope=("dimtype", fam or group)))
+                             current=name, scope=("dimtype", fam or group), vtype=group))
     return rows
 
 
@@ -479,6 +479,37 @@ def apply_templates(doc, changes):
         if t.HasStarted() and not t.HasEnded():
             t.RollBack()
         raise
+    return done, failures
+
+
+def apply_dim_swaps(doc, swaps, names):
+    """swaps: {old style id: new style id}. Every dimension using an old style
+    gets the new one. Returns (dims changed, failures)."""
+    done, errors = 0, {}
+    t = Transaction(doc, u"Vsgn-Utility - Replace dimension styles")
+    t.Start()
+    try:
+        for d in FilteredElementCollector(doc).OfClass(Dimension):
+            try:
+                old = _id_int(d.GetTypeId())
+            except Exception:
+                continue
+            new = swaps.get(old)
+            if new is None:
+                continue
+            try:
+                d.ChangeTypeId(_eid(new))
+                done += 1
+            except Exception as ex:
+                n, first = errors.get(old, (0, ex))
+                errors[old] = (n + 1, first)
+        t.Commit()
+    except Exception:
+        if t.HasStarted() and not t.HasEnded():
+            t.RollBack()
+        raise
+    failures = [(names.get(old, old), u"{} dim(s) kept".format(n), ex)
+                for old, (n, ex) in errors.items()]
     return done, failures
 
 
@@ -756,6 +787,7 @@ XAML = u"""
         <DataGridTextColumn x:Name="col_curno" Header="Current number" Width="110" IsReadOnly="True" Binding="{Binding CurNo}" Visibility="Collapsed"/>
         <DataGridTextColumn x:Name="col_newno" Header="New number" Width="120" Binding="{Binding NewNo, UpdateSourceTrigger=PropertyChanged}" Visibility="Collapsed"/>
         <DataGridTextColumn x:Name="col_cur" Header="Current name" Width="*" IsReadOnly="True" Binding="{Binding Current}"/>
+        <DataGridTextColumn x:Name="col_swap" Header="Replace dims with (double-click)" Width="180" IsReadOnly="True" Binding="{Binding SwapShow}" Visibility="Collapsed"/>
         <DataGridTextColumn x:Name="col_new" Header="New name (double-click to type)" Width="*" Binding="{Binding New, UpdateSourceTrigger=PropertyChanged}"/>
         <DataGridTextColumn x:Name="col_tpl" Header="View template" Width="160" IsReadOnly="True" Binding="{Binding CurTpl}" Visibility="Collapsed"/>
         <DataGridTextColumn x:Name="col_newtpl" Header="View template (double-click to change)" Width="200" IsReadOnly="True" Binding="{Binding TplShow}" Visibility="Collapsed"/>
@@ -836,6 +868,7 @@ class NameManager(forms.WPFWindow):
                          ("Current", String), ("New", String), ("CurNo", String), ("NewNo", String),
                          ("CurTpl", String), ("NewTpl", String), ("CurTplId", String),
                          ("NewTplId", String), ("VType", String), ("TplShow", String),
+                         ("SwapId", String), ("SwapShow", String),
                          ("DetailTip", String), ("DetailNum", Int32), ("Used", Boolean),
                          ("Status", String),
                          ("State", String), ("Scope", String), ("InSel", Boolean)):
@@ -917,7 +950,7 @@ class NameManager(forms.WPFWindow):
     # ---------------------------------------------------------------- column fit
     _FIT = (("col_group", "Group"), ("col_detail", "Detail"), ("col_curno", "CurNo"),
             ("col_newno", "NewNo"), ("col_cur", "Current"), ("col_new", "New"),
-            ("col_newtpl", "TplShow"), ("col_check", "Status"))
+            ("col_newtpl", "TplShow"), ("col_swap", "SwapShow"), ("col_check", "Status"))
 
     def _text_width(self, text, typeface, size):
         try:
@@ -1053,6 +1086,8 @@ class NameManager(forms.WPFWindow):
             row["Used"] = kind in USAGE_KINDS and (r.get("count") or 0) > 0
             row["CurTplId"] = row["NewTplId"] = str(r.get("tpl_id", -1))
             row["VType"] = r.get("vtype") or u""
+            row["SwapId"] = u"-1"
+            row["SwapShow"] = u""
             row["Status"] = u""
             row["State"] = u""
             row["Scope"] = scope
@@ -1077,6 +1112,8 @@ class NameManager(forms.WPFWindow):
         if kind != "sheets":
             has_detail = any(r["detail"] for r in rows)
             self.c("col_detail").Visibility = Visibility.Visible if has_detail else Visibility.Collapsed
+        self.c("col_swap").Visibility = (Visibility.Visible if kind == "dimstyles"
+                                         else Visibility.Collapsed)
         show_tpl = kind == "views"
         self.c("col_tpl").Visibility = Visibility.Collapsed
         self.c("col_newtpl").Visibility = Visibility.Visible if show_tpl else Visibility.Collapsed
@@ -1148,6 +1185,7 @@ class NameManager(forms.WPFWindow):
                 return u"Leading/trailing space"
             return None
 
+        swapped_away = set(r["Id"] for r in self.table.Rows if (r["SwapId"] or u"-1") != u"-1")
         self._busy = True
         try:
             finals = {}
@@ -1184,6 +1222,13 @@ class NameManager(forms.WPFWindow):
                             state, status = u"error", u"Name already used"
                     elif tpl_ch:
                         state, status = u"change", u"New template"
+                    swap = r["SwapId"] or u"-1"
+                    if swap != u"-1" and state != u"error":
+                        if swap in swapped_away:
+                            state, status = u"error", u"Target is replaced too"
+                        else:
+                            state = u"change"
+                            status = (status + u" + replace") if status else u"Replace dims"
                 if not state and r["Id"] in self._applied and \
                         self._applied[r["Id"]] == (r["CurNo"], r["Current"], r["CurTplId"]):
                     state, status = u"done", u"Done"
@@ -1289,6 +1334,8 @@ class NameManager(forms.WPFWindow):
                 r["NewTpl"] = r["CurTpl"]
                 r["NewTplId"] = r["CurTplId"]
                 r["TplShow"] = r["CurTpl"]
+                r["SwapId"] = u"-1"
+                r["SwapShow"] = u""
         finally:
             self._busy = False
         self.validate()
@@ -1310,8 +1357,15 @@ class NameManager(forms.WPFWindow):
         if kind == "views":
             tpl_changes = [(int(r["Id"]), r["New"], int(r["NewTplId"] or -1)) for r in self.table.Rows
                            if r["State"] == u"change" and r["NewTplId"] != r["CurTplId"]]
+        swaps, swap_names, n_swap_dims = {}, {}, 0
+        if kind == "dimstyles":
+            for r in self.table.Rows:
+                if r["State"] == u"change" and (r["SwapId"] or u"-1") != u"-1":
+                    swaps[int(r["Id"])] = int(r["SwapId"])
+                    swap_names[int(r["Id"])] = r["Current"]
+                    n_swap_dims += int(r["DetailNum"] or 0)
         n_err = sum(1 for r in self.table.Rows if r["State"] == u"error")
-        if not changes and not tpl_changes:
+        if not changes and not tpl_changes and not swaps:
             self.say(u"Nothing to change." + (u" Fix the rows marked in red first." if n_err else u""))
             return
         parts = []
@@ -1319,6 +1373,9 @@ class NameManager(forms.WPFWindow):
             parts.append(u"rename {} item(s)".format(len(changes)))
         if tpl_changes:
             parts.append(u"change the view template of {} view(s)".format(len(tpl_changes)))
+        if swaps:
+            parts.append(u"move about {} dimension(s) from {} style(s) to their new style".format(
+                n_swap_dims, len(swaps)))
         msg = u"{} in the model?".format(u" and ".join(parts)).capitalize()
         if n_err:
             msg += u"\n{} row(s) with errors are skipped.".format(n_err)
@@ -1347,6 +1404,10 @@ class NameManager(forms.WPFWindow):
                 if tpl_changes:
                     n_tpl, f2 = apply_templates(doc, tpl_changes)
                     failures += f2
+                n_dims = 0
+                if swaps:
+                    n_dims, f3 = apply_dim_swaps(doc, swaps, swap_names)
+                    failures += f3
                 group.Assimilate()
             except Exception:
                 if group.HasStarted() and not group.HasEnded():
@@ -1356,6 +1417,9 @@ class NameManager(forms.WPFWindow):
             text = u"Renamed {} item(s).".format(done)
             if tpl_changes:
                 text += u" Template set on {} view(s).".format(n_tpl)
+            if swaps:
+                text += (u" {} dimension(s) moved to the new style; the old styles are now"
+                         u" unused (Delete unused dim styles removes them).".format(n_dims))
             if failures:
                 text += u" {} failed.".format(len(failures))
                 lines = [u"{} -> {}: {}".format(o, n, ex) for o, n, ex in failures[:15]]
@@ -1385,6 +1449,10 @@ class NameManager(forms.WPFWindow):
                 node = None
         cell = node
         if cell is None:
+            return
+        if cell.Column is self.c("col_swap"):
+            e.Handled = True
+            self.pick_swap(cell.DataContext.Row)
             return
         if cell.Column is self.c("col_newtpl") or cell.Column is self.c("col_tpl"):
             e.Handled = True
@@ -1528,6 +1596,46 @@ class NameManager(forms.WPFWindow):
     def on_tpl_changed(self, sender, e):
         if not self._busy and e.Column.ColumnName == "NewTplId":
             self.validate()
+
+    def pick_swap(self, row):
+        """Pick the style that takes over all dimensions of this one (same kind:
+        linear -> linear, spot elevation -> spot elevation ...). With the row
+        checked, every checked style of the same kind gets the same target."""
+        group = row["VType"]
+        targets = [row]
+        if row["Sel"] == True:   # noqa: E712
+            targets = [r for r in self.table.Rows if r["Sel"] == True and r["VType"] == group]  # noqa: E712
+        away = set(r["Id"] for r in targets)
+        names = {}
+        for r in self.table.Rows:
+            if r["VType"] == group and r["Id"] not in away:
+                label = r["Current"]
+                if label in names:
+                    label = u"{} [{}]".format(label, r["Id"])
+                names[label] = r["Id"]
+        if not names:
+            self.say(u"No other {} style to move these dimensions to.".format(group.lower()))
+            return
+        keep = u"<Keep this style>"
+        picked = forms.SelectFromList.show(
+            [keep] + sorted(names.keys(), key=lambda n: n.lower()),
+            title=u"Move the dimensions of '{}' to:".format(row["Current"]) if len(targets) == 1
+            else u"Move the dimensions of {} checked {} styles to:".format(len(targets), group),
+            button_name=u"Use this style", multiselect=False, width=520, height=600)
+        if not picked:
+            return
+        self._busy = True
+        try:
+            for r in targets:
+                if picked == keep:
+                    r["SwapId"], r["SwapShow"] = u"-1", u""
+                else:
+                    r["SwapId"] = names[picked]
+                    r["SwapShow"] = u"\u2192  " + picked
+        finally:
+            self._busy = False
+        self.validate()
+        self.apply_filter()
 
     def pick_template(self, row):
         """Searchable list of the templates that fit this view's type. When the
