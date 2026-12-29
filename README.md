@@ -8,7 +8,7 @@ pyrevit extend ui VsgnUtility https://github.com/t2narch-hub/vsgn.utility.git
 ```
 
 **Author:** Tu Thanh Nhan  
-**Version:** 1.145
+**Version:** 1.146
 
 Align, distribute, stack, untangle and arrange model elements, tags, text notes,
 spot elevations and viewports in Revit.
@@ -43,7 +43,7 @@ spot elevations and viewports in Revit.
 | View | Crop | Fit the crop region of the active view around the selected elements (5 mm paper margin) |
 | View | Uncrop | Restore the crop state the view had before Crop (or turn the crop off) |
 | View | SB Manager | Save the active section box as a 3D view in a zone (Project Browser: folder > "3D view draft" > zone); apply / open / update / rename / delete saved boxes. Modeless window with thumbnails |
-| Manage | Name Manager | Review and batch-rename Views (View Name, Title on Sheet), View Templates, Sheets (Sheet Number, Sheet Name), Families and Types. Find & Replace, Prefix/Suffix, letter case or typing in the grid; empty names, refused characters and duplicates flagged before applying; one transaction. Double-click opens a view/sheet or selects placed elements. Modeless window |
+| Manage | Name Manager | Review and batch-rename Views (View Name, Title on Sheet), View Templates, Sheets (Sheet Number, Sheet Name), Families, Types and Dimension Styles. Find & Replace, Prefix/Suffix, letter case or typing in the grid; empty names, refused characters and duplicates flagged before applying; one transaction. Double-click opens a view/sheet or selects placed elements. Modeless window |
 | View | Quick Arrange | Select view(s) on a sheet: grids / levels switch to 2D and their ends are set a given distance (mm on paper) outside the crop region |
 
 | Panel | Command | Description |
@@ -84,6 +84,7 @@ pyrevit extensions delete VsgnUtility
 
 ## Changelog
 
+* **1.146** – Name Manager: new object Dimension Styles (grouped by Linear / Angular / Radial / Spot..., Used by = number of placed dimensions, hover lists the views, used styles shaded green, Delete unused dim styles). Double-click selects the dimensions of a style.
 * **1.145** – Name Manager: with several rows selected (Shift / Ctrl), ticking the box of one of them ticks or unticks them all; Space does the same; works for every object type.
 * **1.144** – Name Manager (View Templates): templates in use are shaded green; Delete unused templates button (checked rows, or every unused row shown), with confirmation and one undo.
 * **1.143** – Name Manager (View Templates): Used by column with the number of views using each template ("Unused" when none); hover lists the views; sorts by count.

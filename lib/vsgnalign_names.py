@@ -29,7 +29,8 @@ except Exception:
 
 from Autodesk.Revit.DB import (
     FilteredElementCollector, View, ViewSheet, ViewType, ViewSchedule, Family,
-    Element, ElementType, BuiltInParameter, Transaction, TransactionGroup, ElementId, Viewport,
+    Element, ElementType, BuiltInParameter, Transaction, TransactionGroup, SubTransaction,
+    ElementId, Viewport, Dimension, DimensionType,
 )
 from Autodesk.Revit.UI import IExternalEventHandler, ExternalEvent
 
@@ -74,10 +75,17 @@ KINDS = [
     ("sheets", u"Sheets", [("sheet_name", u"Rules: Sheet Name"), ("sheet_number", u"Rules: Sheet Number")]),
     ("families", u"Families", [("family_name", u"Family Name")]),
     ("types", u"Types", [("type_name", u"Type Name")]),
+    ("dimstyles", u"Dimension Styles", [("dim_name", u"Style Name")]),
 ]
 ALL = u"(All)"
 NONE_TPL = u"<None>"
 SKIP_VIEW_TYPES = ("ProjectBrowser", "SystemBrowser", "Internal", "Undefined", "DrawingSheet")
+
+# kinds with a "Used by" count: (delete button text, plural label)
+USAGE_KINDS = {
+    "templates": (u"Delete unused templates...", u"view template(s)"),
+    "dimstyles": (u"Delete unused dim styles...", u"dimension style(s)"),
+}
 
 _WINDOW = None
 
@@ -283,6 +291,48 @@ def collect(doc, kind, field):
             group = _category_name(t) or fam or u"(Other)"
             rows.append(dict(id=_id_int(t.Id), group=group, detail=fam, current=name,
                              scope=("type", group, fam)))
+    elif kind == "dimstyles":
+        # how many placed dimensions use each style, and in which views
+        used = {}
+        for d in FilteredElementCollector(doc).OfClass(Dimension):
+            try:
+                tid = _id_int(d.GetTypeId())
+            except Exception:
+                continue
+            per_view = used.setdefault(tid, {})
+            try:
+                owner = doc.GetElement(d.OwnerViewId)
+                vname = owner.Name if owner is not None else u"(model)"
+            except Exception:
+                vname = u"(model)"
+            per_view[vname] = per_view.get(vname, 0) + 1
+        for t in FilteredElementCollector(doc).OfClass(DimensionType):
+            try:
+                if not t.CanBeRenamed:
+                    continue
+            except Exception:
+                pass
+            name = _ename(t)
+            if not name:
+                continue
+            try:
+                group = _pretty(str(t.StyleType))
+            except Exception:
+                group = u"(Other)"
+            fam = u""
+            try:
+                fam = t.FamilyName or u""
+            except Exception:
+                pass
+            per_view = used.get(_id_int(t.Id), {})
+            n = sum(per_view.values())
+            detail = u"Unused" if not n else u"{} dim{}".format(n, u"" if n == 1 else u"s")
+            views = sorted(per_view.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+            tip = u"Not used by any dimension" if not n else u"\n".join(
+                [u"{}  ({})".format(v, c) for v, c in views[:40]] +
+                ([u"... and {} more view(s)".format(len(views) - 40)] if len(views) > 40 else []))
+            rows.append(dict(id=_id_int(t.Id), group=group, detail=detail, tip=tip, count=n,
+                             current=name, scope=("dimtype", fam or group)))
     return rows
 
 
@@ -299,7 +349,7 @@ def selected_ids(uidoc, kind):
         if e is None:
             continue
         out.add(_id_int(eid))
-        if kind in ("families", "types"):
+        if kind in ("families", "types", "dimstyles"):
             tid = None
             try:
                 tid = e.GetTypeId()
@@ -332,7 +382,7 @@ def write_name(doc, kind, field, eid, value):
     elif field == "sheet_name":
         # SHEET_NAME may repeat between sheets; ViewSheet.Name may not.
         e.get_Parameter(BuiltInParameter.SHEET_NAME).Set(value)
-    elif field == "type_name":
+    elif field in ("type_name", "dim_name"):
         _set_ename(e, value)
 
 
@@ -344,12 +394,12 @@ def read_name(doc, kind, field, eid):
         return _param_text(e, BuiltInParameter.VIEW_DESCRIPTION)
     if field == "sheet_number":
         return e.SheetNumber
-    if field == "type_name":
+    if field in ("type_name", "dim_name"):
         return _ename(e)
     return e.Name
 
 
-UNIQUE_FIELDS = ("view_name", "tpl_name", "sheet_number", "family_name", "type_name")
+UNIQUE_FIELDS = ("view_name", "tpl_name", "sheet_number", "family_name", "type_name", "dim_name")
 
 
 def apply_renames(doc, kind, field, changes, progress=None):
@@ -1001,7 +1051,7 @@ class NameManager(forms.WPFWindow):
             row["CurTpl"] = row["NewTpl"] = row["TplShow"] = tpl_txt
             row["DetailTip"] = r.get("tip") or r["detail"] or u""
             row["DetailNum"] = r.get("count") or 0
-            row["Used"] = kind == "templates" and (r.get("count") or 0) > 0
+            row["Used"] = kind in USAGE_KINDS and (r.get("count") or 0) > 0
             row["CurTplId"] = row["NewTplId"] = str(r.get("tpl_id", -1))
             row["VType"] = r.get("vtype") or u""
             row["Status"] = u""
@@ -1016,13 +1066,15 @@ class NameManager(forms.WPFWindow):
         detail_headers = {"title": u"View name", "view_name": u"On sheet", "tpl_name": u"Used by",
                           "sheet_number": u"Sheet name",
                           "sheet_name": u"Sheet number", "families": u"Types",
-                          "types": u"Family"}
+                          "types": u"Family", "dimstyles": u"Used by"}
         self.c("col_detail").Header = detail_headers.get(field, detail_headers.get(kind, u"Detail"))
         self._show_sheet_columns(kind == "sheets")
         # "Used by" sorts by the number of views, not alphabetically
-        self.c("col_detail").SortMemberPath = "DetailNum" if kind == "templates" else "Detail"
-        self.c("btn_del_unused").Visibility = (Visibility.Visible if kind == "templates"
+        self.c("col_detail").SortMemberPath = "DetailNum" if kind in USAGE_KINDS else "Detail"
+        self.c("btn_del_unused").Visibility = (Visibility.Visible if kind in USAGE_KINDS
                                                else Visibility.Collapsed)
+        if kind in USAGE_KINDS:
+            self.c("btn_del_unused").Content = USAGE_KINDS[kind][0]
         if kind != "sheets":
             has_detail = any(r["detail"] for r in rows)
             self.c("col_detail").Visibility = Visibility.Visible if has_detail else Visibility.Collapsed
@@ -1421,17 +1473,19 @@ class NameManager(forms.WPFWindow):
         e.Handled = True
 
     def on_delete_unused(self, sender, e):
-        if self.kind() != "templates":
+        kind = self.kind()
+        if kind not in USAGE_KINDS:
             return
+        label = USAGE_KINDS[kind][1]
         rows = [r for r in self.target_rows() if r["Used"] != True]   # noqa: E712
         if not rows:
-            self.say(u"No unused template among the rows shown / checked.")
+            self.say(u"Nothing unused among the rows shown / checked.")
             return
         names = sorted((r["Current"] for r in rows), key=lambda n: n.lower())
         listing = u"\n".join(names[:25]) + (u"\n... and {} more".format(len(names) - 25)
                                              if len(names) > 25 else u"")
-        if not forms.alert(u"Delete {} unused view template(s)?\n\n{}\n\n"
-                           u"One Ctrl+Z in Revit brings them back.".format(len(rows), listing),
+        if not forms.alert(u"Delete {} unused {}?\n\n{}\n\n"
+                           u"One Ctrl+Z in Revit brings them back.".format(len(rows), label, listing),
                            yes=True, no=True, title=TITLE):
             return
         ids = [int(r["Id"]) for r in rows]
@@ -1439,19 +1493,27 @@ class NameManager(forms.WPFWindow):
         def job(uiapp):
             doc = uiapp.ActiveUIDocument.Document
             done, failed = 0, []
-            t = Transaction(doc, u"Vsgn-Utility - Delete unused view templates")
+            t = Transaction(doc, u"Vsgn-Utility - Delete unused {}".format(label))
             t.Start()
             try:
                 for i in ids:
+                    name = i
                     try:
                         e = doc.GetElement(_eid(i))
                         if e is None:
                             continue
-                        name = e.Name
-                        doc.Delete(e.Id)
-                        done += 1
+                        name = _ename(e) or i
+                        st = SubTransaction(doc)
+                        st.Start()
+                        try:
+                            doc.Delete(e.Id)
+                            st.Commit()
+                            done += 1
+                        except Exception:
+                            st.RollBack()
+                            raise
                     except Exception as ex:
-                        failed.append(u"{}: {}".format(i, ex))
+                        failed.append(u"{}: {}".format(name, ex))
                 t.Commit()
             except Exception:
                 if t.HasStarted() and not t.HasEnded():
@@ -1459,9 +1521,9 @@ class NameManager(forms.WPFWindow):
                 raise
             self.load(uiapp)
             if failed:
-                forms.alert(u"Some templates could not be deleted:\n\n" + u"\n".join(failed[:15]),
-                            title=TITLE)
-            self.say(u"Deleted {} unused view template(s).".format(done))
+                forms.alert(u"Some items could not be deleted (Revit keeps at least one style of "
+                            u"each kind):\n\n" + u"\n".join(failed[:15]), title=TITLE)
+            self.say(u"Deleted {} unused {}.".format(done, label))
         self.post(job, u"Deleting...")
 
     def on_tpl_changed(self, sender, e):
