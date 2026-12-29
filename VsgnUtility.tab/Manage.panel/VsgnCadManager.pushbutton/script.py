@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""List CAD links, imports and CAD inside families; show, check and delete them."""
+"""Lists CAD links, imports and CAD inside families, to find and clean them up."""
 __title__ = "CAD\nManager"
-__author__ = "Tu Thanh Nhan"
+# Author: Tu Thanh Nhan
 __persistentengine__ = True   # required: the window stays open (modeless)
 
 import vsgnalign_cad

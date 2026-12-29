@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Align horizontal centers to the center of the selection."""
+"""Aligns the horizontal centers of the selected elements."""
 __title__ = "Align Center"
-__author__ = "Tu Thanh Nhan"
+# Author: Tu Thanh Nhan
 
 import vsgnalign_core
 vsgnalign_core.align('center')

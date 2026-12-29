@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Open the Vsgn-Utility guide (README on GitHub)."""
+"""Opens the Vsgn-Utility guide."""
 __title__ = "Help"
-__author__ = "Tu Thanh Nhan"
+# Author: Tu Thanh Nhan
 
 URL = "https://github.com/t2narch-hub/vsgn.utility#readme"
 try:

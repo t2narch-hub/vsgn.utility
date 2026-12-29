@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Restore the crop region the active view had before Crop. If nothing was remembered, the crop region is turned off."""
+"""Restores the crop region the view had before Crop."""
 __title__ = "Uncrop"
-__author__ = "Tu Thanh Nhan"
+# Author: Tu Thanh Nhan
 
 import vsgnalign_view
 vsgnalign_view.uncrop()

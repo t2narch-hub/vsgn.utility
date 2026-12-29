@@ -1,5 +1,2 @@
 title: "About"
-tooltip: |
-  Show Vsgn-Utility version, author and Revit version.
-  Include this when reporting a problem.
-author: Tu Thanh Nhan
+tooltip: "Shows the Vsgn-Utility version."

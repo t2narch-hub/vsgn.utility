@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Align the bottom edges to the lowest element."""
+"""Aligns the bottom edges of the selected elements."""
 __title__ = "Align Bottom"
-__author__ = "Tu Thanh Nhan"
+# Author: Tu Thanh Nhan
 
 import vsgnalign_core
 vsgnalign_core.align('bottom')

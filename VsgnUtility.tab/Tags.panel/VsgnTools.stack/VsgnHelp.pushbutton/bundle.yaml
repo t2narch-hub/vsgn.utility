@@ -1,5 +1,2 @@
 title: "Help"
-tooltip: |
-  Open the Vsgn-Utility guide (README on GitHub): every command, how to install
-  and update, and the changelog.
-author: Tu Thanh Nhan
+tooltip: "Opens the Vsgn-Utility guide."

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Show Vsgn-Utility version, author and Revit version."""
+"""Shows the Vsgn-Utility version."""
 __title__ = "About"
-__author__ = "Tu Thanh Nhan"
+# Author: Tu Thanh Nhan
 
 import io
 import os

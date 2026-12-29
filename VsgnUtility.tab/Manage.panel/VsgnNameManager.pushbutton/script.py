@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Review and batch-rename views, view templates, sheets, families and types."""
+"""Reviews and batch-renames views, templates, sheets, families and dimension styles."""
 __title__ = "Name\nManager"
-__author__ = "Tu Thanh Nhan"
+# Author: Tu Thanh Nhan
 __persistentengine__ = True   # required: the window stays open (modeless)
 
 import vsgnalign_names

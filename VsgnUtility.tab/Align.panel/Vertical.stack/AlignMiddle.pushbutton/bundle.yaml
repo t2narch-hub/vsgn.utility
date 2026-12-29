@@ -1,4 +1,2 @@
 title: "Align Middle"
-tooltip: |
-  Align vertical centers to the middle of the selection.
-author: Tu Thanh Nhan
+tooltip: "Aligns the vertical centers of the selected elements."

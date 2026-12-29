@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Change the gap between texts used by Stack Vertical and Untangle."""
+"""Sets the gap between texts used by Stack and Untangle."""
 __title__ = "Settings"
-__author__ = "Tu Thanh Nhan"
+# Author: Tu Thanh Nhan
 
 import vsgnalign_core
 vsgnalign_core.settings()

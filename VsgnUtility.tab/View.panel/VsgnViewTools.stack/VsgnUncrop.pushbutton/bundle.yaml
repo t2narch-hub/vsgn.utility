@@ -1,5 +1,2 @@
 title: "Uncrop"
-tooltip: |
-  Restore the crop region the active view had before Crop.
-  If nothing was remembered, the crop region is turned off.
-author: Tu Thanh Nhan
+tooltip: "Restores the crop region the view had before Crop."

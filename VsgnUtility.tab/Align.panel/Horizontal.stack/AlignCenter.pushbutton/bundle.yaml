@@ -1,4 +1,2 @@
 title: "Align Center"
-tooltip: |
-  Align horizontal centers to the center of the selection.
-author: Tu Thanh Nhan
+tooltip: "Aligns the horizontal centers of the selected elements."

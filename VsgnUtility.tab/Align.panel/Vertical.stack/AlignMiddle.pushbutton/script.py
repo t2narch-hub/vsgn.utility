@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Align vertical centers to the middle of the selection."""
+"""Aligns the vertical centers of the selected elements."""
 __title__ = "Align Middle"
-__author__ = "Tu Thanh Nhan"
+# Author: Tu Thanh Nhan
 
 import vsgnalign_core
 vsgnalign_core.align('middle')
