@@ -200,8 +200,6 @@ def collect(doc, progress=None):
             place=u"Link type" if linked else u"Import type", where=u"", view=-1,
             path=_link_path(ctype) if linked else u"", type_id=_id_int(ctype.Id), pinned=False))
 
-    # 3. CAD inside placed families (from instance geometry)
-    rows.extend(scan_placed_families(doc, progress))
     return rows
 
 
@@ -214,42 +212,81 @@ def _imports_parent_id(doc):
         return None
 
 
-def scan_placed_families(doc, progress=None):
-    parent_id = _imports_parent_id(doc)
-    if parent_id is None:
+def _import_subcategory_names(doc):
+    """Names under 'Imports in Families' in Object Styles. Empty = no family in
+    the project carries CAD, so the family scan can be skipped entirely."""
+    try:
+        from Autodesk.Revit.DB import Category
+        cat = Category.GetCategory(doc, BuiltInCategory.OST_ImportObjectStyles)
+        if cat is None:
+            return []
+        return [c.Name for c in cat.SubCategories]
+    except Exception:
         return []
-    first = {}       # family id -> one placed instance
-    counts = {}
-    for fi in FilteredElementCollector(doc).OfClass(FamilyInstance):
+
+
+def _family_fingerprint(doc):
+    """Changes when families are loaded, reloaded or removed (cheap)."""
+    n, top = 0, 0
+    for fam in FilteredElementCollector(doc).OfClass(Family):
+        n += 1
+        top = max(top, _id_int(fam.Id))
+    return (n, top, len(_import_subcategory_names(doc)))
+
+
+def scan_placed_families(doc, progress=None):
+    """CAD inside families, read from ONE placed instance of each family."""
+    parent_id = _imports_parent_id(doc)
+    if parent_id is None or not _import_subcategory_names(doc):
+        return []
+    # symbol id -> family id, from the (short) list of types
+    sym_fam = {}
+    for sym in FilteredElementCollector(doc).OfClass(FamilySymbol):
         try:
-            fam = fi.Symbol.Family
+            sym_fam[_id_int(sym.Id)] = _id_int(sym.Family.Id)
         except Exception:
+            pass
+    first, counts = {}, {}
+    for fi in FilteredElementCollector(doc).OfClass(FamilyInstance).WhereElementIsNotElementType():
+        fid = sym_fam.get(_id_int(fi.GetTypeId()))
+        if fid is None:
             continue
-        fid = _id_int(fam.Id)
         counts[fid] = counts.get(fid, 0) + 1
         if fid not in first:
             first[fid] = fi
     out = {"doc": doc, "seen": {}, "names": set()}
     rows = []
     total = len(first)
+    opt3d = Options()
     for i, (fid, fi) in enumerate(first.items()):
-        if progress is not None and i % 50 == 0:
+        if progress is not None and i % 25 == 0:
             progress(i, total)
         out["names"] = set()
         try:
-            opt = Options()
-            opt.IncludeNonVisibleObjects = True
             if fi.ViewSpecific:
+                opt = Options()
                 opt.View = doc.GetElement(fi.OwnerViewId)
             else:
-                opt.DetailLevel = ViewDetailLevel.Fine
+                opt = opt3d
             _import_style_names(fi.get_Geometry(opt), parent_id, out)
         except Exception:
             continue
         if out["names"]:
-            fam = fi.Symbol.Family
-            rows.append(_family_row(fam, sorted(out["names"]), counts.get(fid, 0)))
+            fam = doc.GetElement(_eid(fid))
+            if fam is not None:
+                rows.append(_family_row(fam, sorted(out["names"]), counts.get(fid, 0)))
     return rows
+
+
+# Family scan results kept while Revit is open: {document key: (fingerprint, rows, time)}
+_FAMILY_CACHE = {}
+
+
+def _doc_key(doc):
+    try:
+        return doc.PathName or doc.Title
+    except Exception:
+        return str(doc.GetHashCode())
 
 
 def _family_row(fam, names, n_placed):
@@ -466,7 +503,9 @@ XAML = u"""
     <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,2,0,4">
       <Button x:Name="btn_check_all" Content="Check all"/>
       <Button x:Name="btn_check_none" Content="Uncheck all"/>
-      <Button x:Name="btn_deep" Content="Deep scan families..." Margin="14,3,3,3"
+      <Button x:Name="btn_rescan" Content="Rescan families" Margin="14,3,3,3"
+              ToolTip="Look again for CAD inside the placed families (results are kept while Revit is open)"/>
+      <Button x:Name="btn_deep" Content="Deep scan families..."
               ToolTip="Open every family that is not placed (or showed no CAD) and look for CAD inside. Can take a few minutes."/>
       <TextBlock x:Name="legend" Margin="14,0,0,0" Foreground="#666666"
                  Text="Orange = imported CAD   ·   Red = link not found   ·   Grey = no instance left"/>
@@ -570,6 +609,8 @@ class CadManager(forms.WPFWindow):
         self.c("btn_check_all").Click += lambda s, e: self.tick_visible(True)
         self.c("btn_check_none").Click += lambda s, e: self.tick_visible(False)
         self.c("btn_deep").Click += self.on_deep_scan
+        self.c("btn_rescan").Click += lambda s, e: self.post(
+            lambda uiapp: self.scan_families(uiapp, force=True), u"Scanning families...")
         self.c("btn_delete").Click += self.on_delete
         grid = self.c("grid")
         grid.PreviewMouseDoubleClick += self.on_double_click
@@ -579,6 +620,8 @@ class CadManager(forms.WPFWindow):
         self.Closed += self.on_closed
 
         self.load(uiapp)   # constructed inside the command -> valid API context
+        # family scan after the window is on screen (or straight from the cache)
+        self.post(lambda app: self.scan_families(app), u"Looking for CAD inside families...")
 
     # ---------------------------------------------------------------- basics
     def c(self, name):
@@ -623,24 +666,49 @@ class CadManager(forms.WPFWindow):
             row["PinText"] = u"Yes" if r["pinned"] else u""
             self.table.Rows.Add(row)
 
-    def load(self, uiapp):
-        """Runs in API context."""
+    def load(self, uiapp, keep_families=True):
+        """Runs in API context. Links / imports are read every time (fast);
+        family rows come from the session cache."""
         uidoc = uiapp.ActiveUIDocument
         if uidoc is None:
             self.say(u"No active document.")
             return
         self.doc = uidoc.Document
-        self.progress(-1, 1)
-        rows = collect(self.doc, progress=self.progress)
+        rows = collect(self.doc)
+        if keep_families:
+            cached = _FAMILY_CACHE.get(_doc_key(self.doc))
+            if cached is not None:
+                rows += cached[1]
+        self._fill(rows)
+        self.summary()
+
+    def _fill(self, rows):
         order = dict((k, i) for i, k in enumerate(KINDS))
-        rows.sort(key=lambda r: (order.get(r["kind"], 9), r["file"].lower(), r["where"].lower()))
+        rows = sorted(rows, key=lambda r: (order.get(r["kind"], 9), r["file"].lower(),
+                                           r["where"].lower()))
         self.table.BeginLoadData()
         self.table.Rows.Clear()
         self._add_rows(rows)
         self.table.EndLoadData()
-        self.progress(0, 0)
         self.apply_filter()
-        self.summary()
+
+    def scan_families(self, uiapp, force=False):
+        """Runs in API context. Uses the cache unless the families changed."""
+        import time
+        doc = uiapp.ActiveUIDocument.Document
+        key = _doc_key(doc)
+        finger = _family_fingerprint(doc)
+        cached = _FAMILY_CACHE.get(key)
+        if cached is not None and not force and cached[0] == finger:
+            self.summary(u"Families from the last scan ({}). ".format(cached[2]))
+            return
+        self.progress(-1, 1)
+        fam_rows = scan_placed_families(doc, progress=self.progress)
+        _FAMILY_CACHE[key] = (finger, fam_rows, time.strftime("%H:%M"))
+        self.progress(0, 0)
+        self.load(uiapp)
+        if not _import_subcategory_names(doc):
+            self.summary(u"No family carries CAD (Object Styles has no Imports in Families). ")
 
     def summary(self, prefix=u""):
         counts = dict((k, 0) for k in KINDS)
@@ -743,6 +811,10 @@ class CadManager(forms.WPFWindow):
         def job(uiapp):
             doc = uiapp.ActiveUIDocument.Document
             rows, total = deep_scan_families(doc, found, progress=self.progress)
+            key = _doc_key(doc)
+            cached = _FAMILY_CACHE.get(key)
+            if cached is not None:
+                _FAMILY_CACHE[key] = (cached[0], cached[1] + rows, cached[2])
             self.table.BeginLoadData()
             self._add_rows(rows)
             self.table.EndLoadData()
